@@ -30,15 +30,21 @@ internal static class Program
 
     private static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        if (args.Length == 0 || args[0] == "--help" || args[0] == "-h")
+        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N]";
+        if (args.Length == 0)
         {
-            stderr.WriteLine("mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N]");
-            return args.Length == 0 ? 2 : 0;
+            stderr.WriteLine(usage);
+            return 2;
+        }
+        if (args[0] == "--help" || args[0] == "-h")
+        {
+            stdout.WriteLine(usage);
+            return 0;
         }
         if (args[0] != "render")
-            throw new ArgumentException("mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N]");
+            throw new ArgumentException(usage);
 
-        string outPath = null;
+        string? outPath = null;
         int seed = 1;
         int level = 3;
         int expression = 40;
@@ -49,37 +55,52 @@ internal static class Program
             string opt = args[i];
             int number;
             long span;
-            if (opt == "--out" && i + 1 < args.Length) outPath = args[++i];
-            else if (opt == "--seed" && TakeInt(args, ref i, out number)) seed = number;
-            else if (opt == "--level" && TakeInt(args, ref i, out number)) level = number;
-            else if (opt == "--expression" && TakeInt(args, ref i, out number)) expression = number;
-            else if (opt == "--rate" && TakeInt(args, ref i, out number)) rate = number;
-            else if (opt == "--seconds" && TakeLong(args, ref i, out span)) seconds = span;
+            if (opt == "--out")
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("missing output path for --out");
+                outPath = args[++i];
+            }
+            else if (opt == "--seed") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--seed'"); seed = number; }
+            else if (opt == "--level") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--level'"); level = number; }
+            else if (opt == "--expression") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--expression'"); expression = number; }
+            else if (opt == "--rate") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--rate'"); rate = number; }
+            else if (opt == "--seconds") { if (!TakeLong(args, ref i, out span)) throw new ArgumentException("invalid integer value for '--seconds'"); seconds = span; }
             else throw new ArgumentException("unknown or incomplete music option '" + opt + "'");
         }
-        if (string.IsNullOrWhiteSpace(outPath)) throw new ArgumentException("mondocanto render needs --out file.wav");
+        if (outPath == null || string.IsNullOrWhiteSpace(outPath)) throw new ArgumentException("mondocanto render needs --out file.wav");
         if (rate <= 0) throw new ArgumentException("sample rate must be a positive number of samples per second");
         if (seconds < 0) throw new ArgumentException("seconds must be zero (one pass of the prelude) or positive");
 
         var plan = new PerformancePlan(seed, level, expression, rate);
-        var issues = new List<string>();
         Score prelude = Repertoire.LanternPrelude();
-        Realization made = Performer.Realize(prelude, plan, issues);
-        if (issues.Count > 0)
-        {
-            foreach (string issue in issues) stderr.WriteLine(issue);
-            return 1;
-        }
-        long frames = made.LengthSamples;
+        long frames;
         if (seconds > 0)
         {
             if (seconds > long.MaxValue / rate) throw new ArgumentException("that many seconds does not fit in a sample count");
             frames = seconds * rate;
         }
+        else
+        {
+            var issues = new List<string>();
+            Realization made = Performer.Realize(prelude, plan, issues);
+            if (issues.Count > 0)
+            {
+                foreach (string issue in issues) stderr.WriteLine(issue);
+                return 1;
+            }
+            frames = made.LengthSamples;
+        }
         var rotation = new Rotation();
         rotation.Add(prelude);
         rotation.Add(Repertoire.LanternCadence());
         var conductor = new Conductor(rotation, plan);
+        string[] conductorIssues = conductor.Issues();
+        if (conductorIssues.Length > 0)
+        {
+            foreach (string issue in conductorIssues) stderr.WriteLine(issue);
+            return 1;
+        }
         WavFile.Write(outPath, rate, conductor, frames);
         stdout.WriteLine("wrote " + frames + " frames at " + rate + " Hz to " + outPath);
         return 0;

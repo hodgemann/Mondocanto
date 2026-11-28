@@ -50,6 +50,8 @@ namespace Mondocanto
     /// </summary>
     public static class Performer
     {
+        private const int MaxTicks = 10_000_000;
+
         private struct Work
         {
             public int Index;
@@ -61,18 +63,18 @@ namespace Mondocanto
             public Timbre Timbre;
         }
 
-        public static Realization Realize(Score score, PerformancePlan plan, IList<string> issues)
+        public static Realization Realize(Score? score, PerformancePlan? plan, IList<string> issues)
         {
             if (issues == null) throw new ArgumentNullException(nameof(issues));
             int before = issues.Count;
             long nominal;
-            if (!Validate(score, plan, issues, out nominal)) return new Realization();
+            if (!Validate(score, plan, issues, out nominal) || score == null || plan == null) return new Realization();
             Realization made = Build(score, plan, nominal, issues);
             if (issues.Count > before) return new Realization();
             return made;
         }
 
-        private static bool Validate(Score score, PerformancePlan plan, IList<string> issues, out long nominal)
+        private static bool Validate(Score? score, PerformancePlan? plan, IList<string> issues, out long nominal)
         {
             int before = issues.Count;
             nominal = 0;
@@ -86,14 +88,13 @@ namespace Mondocanto
             if (score.TempoBpm <= 0) issues.Add("music.score: tempo must be a positive number of quarters per minute");
             if (score.LengthTicks < 0) issues.Add("music.score: length must be zero (derive it) or positive");
             Voice[] voices = score.Voices ?? Array.Empty<Voice>();
-            var seen = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < voices.Length; i++)
             {
                 Voice voice = voices[i];
                 if (voice == null) { issues.Add("music.voice: voice " + i + " is missing"); continue; }
-                if (string.IsNullOrWhiteSpace(voice.Id)) issues.Add("music.voice: voice " + i + " needs an id");
-                else if (seen.Contains(voice.Id)) issues.Add("music.voice: duplicate id '" + voice.Id + "'");
-                else seen.Add(voice.Id);
+                if (voice.Id == null || string.IsNullOrWhiteSpace(voice.Id)) issues.Add("music.voice: voice " + i + " needs an id");
+                else if (!seen.Add(voice.Id)) issues.Add("music.voice: duplicate id '" + voice.Id + "'");
             }
             ScoreNote[] notes = score.Notes ?? Array.Empty<ScoreNote>();
             long end = 0;
@@ -132,9 +133,10 @@ namespace Mondocanto
             else if (end > 0) nominal = end;
             else if (score.Divisions > 0 && score.BeatsPerBar > 0) nominal = (long)score.Divisions * score.BeatsPerBar;
             if (nominal < 0) issues.Add("music.score: length overflowed");
+            if (nominal > MaxTicks) issues.Add("music.length: the tick count exceeds the maximum supported length");
             long barTicks = score.Divisions > 0 && score.BeatsPerBar > 0 ? (long)score.Divisions * score.BeatsPerBar : 0;
-            if (barTicks > 0 && nominal / barTicks > int.MaxValue - 1)
-                issues.Add("music.length: the bar count does not fit in one array");
+            if (barTicks > 0 && nominal / barTicks > MaxTicks)
+                issues.Add("music.length: the bar count exceeds the maximum supported length");
             return issues.Count == before;
         }
 
@@ -183,7 +185,8 @@ namespace Mondocanto
                     duration = Math.Max(1, duration / 2);
                 else if (notes[note.Index].Articulation == Articulation.Legato)
                 {
-                    long extended = duration + duration / 50;
+                    long delta = duration / 50;
+                    long extended = duration > long.MaxValue - delta ? long.MaxValue : duration + delta;
                     if (next > note.Start && extended > next - note.Start) extended = next - note.Start;
                     if (extended < 1) extended = 1;
                     duration = extended;
@@ -201,12 +204,17 @@ namespace Mondocanto
             long maxTick = nominal;
             for (int i = 0; i < work.Count; i++)
             {
+                if (work[i].Start > long.MaxValue - work[i].Duration)
+                {
+                    issues.Add("music.length: note length overflowed");
+                    return new Realization();
+                }
                 long end = work[i].Start + work[i].Duration;
                 if (end > maxTick) maxTick = end;
             }
-            if (maxTick > int.MaxValue - 1)
+            if (maxTick > MaxTicks)
             {
-                issues.Add("music.length: the tick count does not fit in one array");
+                issues.Add("music.length: the tick count exceeds the maximum supported length");
                 return new Realization();
             }
 
@@ -280,7 +288,7 @@ namespace Mondocanto
                 for (int i = group; i < groupEnd; i++)
                 {
                     Work note = work[i];
-                    long delay = count <= 1 ? 0 : roll * (i - group) / (count - 1);
+                    long delay = count <= 1 ? 0 : (long)((System.Numerics.BigInteger)roll * (i - group) / (count - 1));
                     long startTick = note.Start;
                     long endTick = note.Start + note.Duration;
                     if (endTick > maxTick) endTick = maxTick;
@@ -290,9 +298,19 @@ namespace Mondocanto
                         issues.Add("music.note: note time does not fit the tempo map");
                         return new Realization();
                     }
-                    long startSample = tickSample[(int)startTick] + delay;
-                    long endSample = tickSample[(int)endTick] + delay;
-                    if (endSample <= startSample) endSample = startSample + 1;
+                    long startSample;
+                    long endSample;
+                    try
+                    {
+                        startSample = checked(tickSample[(int)startTick] + delay);
+                        endSample = checked(tickSample[(int)endTick] + delay);
+                        if (endSample <= startSample) endSample = checked(startSample + 1);
+                    }
+                    catch (OverflowException)
+                    {
+                        issues.Add("music.tempo: note sample time does not fit in 64-bit sample time");
+                        return new Realization();
+                    }
                     realized[i] = new RealizedNote
                     {
                         Index = note.Index,
@@ -324,7 +342,7 @@ namespace Mondocanto
             return new Realization { Notes = realized, BarSamples = barSamples, LengthSamples = length };
         }
 
-        private static int DynamicAt(PhraseMark[] phrases, long tick)
+        private static int FindWinningPhrase(PhraseMark[] phrases, long tick)
         {
             int winner = -1;
             for (int i = 0; i < phrases.Length; i++)
@@ -335,6 +353,12 @@ namespace Mondocanto
                     (phrase.Start == phrases[winner].Start && phrase.End > phrases[winner].End))
                     winner = i;
             }
+            return winner;
+        }
+
+        private static int DynamicAt(PhraseMark[] phrases, long tick)
+        {
+            int winner = FindWinningPhrase(phrases, tick);
             if (winner < 0) return 1000;
             PhraseMark mark = phrases[winner];
             long span = mark.End - mark.Start;
@@ -351,7 +375,10 @@ namespace Mondocanto
             for (int i = 0; i < order.Length; i++) order[i] = i;
             Array.Sort(order, delegate (int a, int b)
             {
-                PhraseMark pa = phrases[a], pb = phrases[b];
+                PhraseMark? pa = phrases[a], pb = phrases[b];
+                if (pa == null && pb == null) return a.CompareTo(b);
+                if (pa == null) return -1;
+                if (pb == null) return 1;
                 int cmp = pa.Start.CompareTo(pb.Start);
                 if (cmp != 0) return cmp;
                 cmp = pa.End.CompareTo(pb.End);
@@ -363,15 +390,7 @@ namespace Mondocanto
 
         private static long StretchAt(PhraseMark[] phrases, int[] gain, int response, int expression, long tick)
         {
-            int winner = -1;
-            for (int i = 0; i < phrases.Length; i++)
-            {
-                PhraseMark phrase = phrases[i];
-                if (tick < phrase.Start || tick >= phrase.End) continue;
-                if (winner < 0 || phrase.Start > phrases[winner].Start ||
-                    (phrase.Start == phrases[winner].Start && phrase.End > phrases[winner].End))
-                    winner = i;
-            }
+            int winner = FindWinningPhrase(phrases, tick);
             if (winner < 0 || expression == 0) return 1000;
             PhraseMark mark = phrases[winner];
             long span = mark.End - mark.Start;

@@ -151,6 +151,70 @@ public class PerformerTests
         }, Plan(0), issues);
         Assert.That(string.Join("\n", issues), Does.Contain("music.tempo"));
         Assert.That(made.Notes, Is.Empty);
+
+        issues.Clear();
+        made = Performer.Realize(new Score
+        {
+            Id = "huge-ticks",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 100_000_000,
+            Voices = new[] { new Voice { Id = "p" } },
+            Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 } },
+        }, Plan(0), issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("music.length"));
+        Assert.That(made.Notes, Is.Empty);
+
+        issues.Clear();
+        made = Performer.Realize(new Score
+        {
+            Id = "huge-barticks-derived-length",
+            Divisions = 1_000_000_000,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 0,
+            Voices = new[] { new Voice { Id = "p" } },
+            Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 5_000_000_000_000, Duration = 1, Velocity = 80 } },
+        }, Plan(0), issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("music.length"));
+        Assert.That(made.Notes, Is.Empty);
+    }
+
+    [Test]
+    public void Huge_Expression_ChordRoll_Does_Not_Wrap_Negative()
+    {
+        var score = new Score
+        {
+            Id = "chord",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 67, Start = 0, Duration = 1, Velocity = 80 },
+            },
+        };
+        var issues = new List<string>();
+        Realization made = Performer.Realize(score, Plan(int.MaxValue, rate: 48000), issues);
+        if (issues.Count > 0)
+        {
+            Assert.That(string.Join("\n", issues), Does.Contain("music.tempo"));
+            Assert.That(made.Notes, Is.Empty);
+        }
+        else
+        {
+            Assert.That(made.Notes.Length, Is.EqualTo(3));
+            foreach (RealizedNote note in made.Notes)
+            {
+                Assert.That(note.StartSample, Is.GreaterThanOrEqualTo(0));
+                Assert.That(note.EndSample, Is.GreaterThan(note.StartSample));
+            }
+        }
     }
 
     private static Score Meter()
@@ -353,6 +417,74 @@ public class ConductorTests
         Assert.That(Count(conductor, 64), Is.EqualTo(1));
     }
 
+    [Test]
+    public void Conductor_Does_Not_Mutate_Shared_Plan()
+    {
+        var sharedPlan = new PerformancePlan(1, 0, 0, 1000);
+        var rotA = new Rotation();
+        rotA.Add(Piece("a"));
+        var rotB = new Rotation();
+        rotB.Add(Piece("b"));
+        var conductorA = new Conductor(rotA, sharedPlan);
+        var conductorB = new Conductor(rotB, sharedPlan);
+        conductorA.SetIntensity(3);
+        Assert.That(sharedPlan.IntensityLevel, Is.EqualTo(0));
+        Assert.That(conductorB.Plan.IntensityLevel, Is.EqualTo(0));
+        PerformancePlan snapshot = conductorA.Plan;
+        snapshot.IntensityLevel = 99;
+        snapshot.SampleRate = 0;
+        Assert.That(conductorA.Plan.IntensityLevel, Is.EqualTo(3));
+        Assert.That(conductorA.Plan.SampleRate, Is.EqualTo(1000));
+    }
+
+    [Test]
+    public void Conductor_Clones_Scores_And_Cancels_Reverted_Pending_Intensity()
+    {
+        Score score = new Score
+        {
+            Id = "bars",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 8,
+            Voices = new[]
+            {
+                new Voice { Id = "low", Timbre = Timbre.Piano, EnterAtLevel = 0 },
+                new Voice { Id = "high", Timbre = Timbre.Bell, EnterAtLevel = 1 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 72, Start = 4, Duration = 1, Velocity = 80 },
+            },
+        };
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1000));
+        score.Notes[0].Pitch = 62;
+        score.Voices[1].EnterAtLevel = 0;
+
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(1);
+        conductor.SetIntensity(0);
+        conductor.Mix(new float[3901], 1, 1f);
+
+        Assert.That(Has(conductor, 60), Is.True);
+        Assert.That(Has(conductor, 62), Is.False);
+        Assert.That(Has(conductor, 72), Is.False);
+    }
+
+    [Test]
+    public void Conductor_Mix_Validates_Channels_Buffer_And_Volume()
+    {
+        var rotation = new Rotation();
+        rotation.Add(Piece("a"));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1000));
+        Assert.Throws<ArgumentOutOfRangeException>(() => conductor.Mix(new float[4], 0, 1f));
+        Assert.Throws<ArgumentException>(() => conductor.Mix(new float[5], 2, 1f));
+        Assert.Throws<ArgumentOutOfRangeException>(() => conductor.Mix(new float[4], 1, float.NaN));
+    }
+
     private static Score Piece(string id) => new Score
     {
         Id = id,
@@ -426,5 +558,50 @@ public class SynthTests
         Synth.Add(Timbre.Piano, 69, 100, 0, 800, 8000, 0, 800, dst, 0);
         for (int i = 0; i < dst.Length; i++) dst[i] = (float)Math.Tanh(dst[i]);
         return dst;
+    }
+
+    [TestCase(Timbre.Piano)]
+    [TestCase(Timbre.Strings)]
+    [TestCase(Timbre.Horn)]
+    [TestCase(Timbre.Bell)]
+    public void All_Timbres_Render_Finite_Audio(Timbre timbre)
+    {
+        var dst = new float[800];
+        Synth.Add(timbre, 69, 100, 0, 800, 8000, 0, 800, dst, 0);
+        float peak = 0;
+        foreach (float sample in dst)
+        {
+            Assert.That(float.IsFinite(sample), Is.True);
+            peak = Math.Max(peak, Math.Abs(sample));
+        }
+        Assert.That(peak, Is.GreaterThan(0.01f));
+    }
+
+    [Test]
+    public void Synth_Add_Rejects_Out_Of_Range_Offset()
+    {
+        var dst = new float[100];
+        Assert.Throws<ArgumentOutOfRangeException>(() => Synth.Add(Timbre.Piano, 60, 80, 0, 100, 8000, 0, 100, dst, 1));
+    }
+
+    [Test]
+    public void Synth_Rejects_Out_Of_Range_Pitch()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Synth.Frequency(20000));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Synth.Frequency(-1));
+        var dst = new float[100];
+        Assert.Throws<ArgumentOutOfRangeException>(() => Synth.Add(Timbre.Piano, 20000, 80, 0, 100, 8000, 0, 100, dst, 0));
+    }
+
+    [TestCase(Timbre.Piano)]
+    [TestCase(Timbre.Strings)]
+    [TestCase(Timbre.Horn)]
+    [TestCase(Timbre.Bell)]
+    public void All_Timbres_Taper_Cleanly_On_Short_Notes(Timbre timbre)
+    {
+        double endSample = Synth.Wave(timbre, 440.0, 0.05, 0.05);
+        Assert.That(Math.Abs(endSample), Is.LessThan(1e-9));
+        double beforeEnd = Synth.Wave(timbre, 440.0, 0.0499, 0.05);
+        Assert.That(Math.Abs(beforeEnd), Is.LessThan(0.05));
     }
 }

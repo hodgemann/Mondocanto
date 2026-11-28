@@ -12,10 +12,10 @@ namespace Mondocanto
         private static readonly int[] Semitone = { 9, 11, 0, 2, 4, 5, 7 }; // a b c d e f g
         private static readonly string[] Sharp = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 
-        public static bool TryParse(string text, out int midi)
+        public static bool TryParse(string? text, out int midi)
         {
             midi = 0;
-            if (string.IsNullOrWhiteSpace(text)) return false;
+            if (text == null || string.IsNullOrWhiteSpace(text)) return false;
             text = text.Trim();
             int i = 0;
             char letter = char.ToLowerInvariant(text[i]);

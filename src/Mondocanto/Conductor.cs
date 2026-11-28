@@ -26,7 +26,7 @@ namespace Mondocanto
 
         public int Count => _scores.Count;
 
-        public Score Current => _scores.Count == 0 ? null : _scores[_index];
+        public Score? Current => _scores.Count == 0 ? null : _scores[_index];
 
         public void Add(Score score)
         {
@@ -55,7 +55,7 @@ namespace Mondocanto
         }
 
         /// <summary>Removes every entry with this id. Returns how many were removed.</summary>
-        public int Remove(string id)
+        public int Remove(string? id)
         {
             int removed = 0;
             int i = 0;
@@ -84,6 +84,7 @@ namespace Mondocanto
     {
         private readonly object _gate = new object();
         private readonly Rotation _rotation = new Rotation();
+        private readonly PerformancePlan _plan;
         private readonly List<string> _issues = new List<string>();
         private ScheduledNote[] _notes = Array.Empty<ScheduledNote>();
         private long[] _bars = Array.Empty<long>();
@@ -94,22 +95,29 @@ namespace Mondocanto
         private int _pendingLevel;
         private float[] _mono = Array.Empty<float>();
 
-        public PerformancePlan Plan { get; }
+        public PerformancePlan Plan
+        {
+            get
+            {
+                lock (_gate)
+                    return new PerformancePlan(_plan.Seed, _plan.IntensityLevel, _plan.Expression, _plan.SampleRate);
+            }
+        }
 
         public Conductor(Rotation rotation, PerformancePlan plan)
         {
             if (rotation == null) throw new ArgumentNullException(nameof(rotation));
             if (plan == null) throw new ArgumentNullException(nameof(plan));
-            if (plan.SampleRate <= 0) plan.SampleRate = HouseStyle.DefaultSampleRate;
+            int sampleRate = plan.SampleRate <= 0 ? HouseStyle.DefaultSampleRate : plan.SampleRate;
             Score[] scores = rotation.ToArray();
-            for (int i = 0; i < scores.Length; i++) _rotation.Add(scores[i]);
-            Plan = plan;
+            for (int i = 0; i < scores.Length; i++) _rotation.Add(CloneScore(scores[i]));
+            _plan = new PerformancePlan(plan.Seed, plan.IntensityLevel, plan.Expression, sampleRate);
             StartCurrent();
         }
 
         public long Position { get { lock (_gate) return _cursor; } }
 
-        public string CurrentId { get { lock (_gate) return _rotation.Current == null ? null : _rotation.Current.Id; } }
+        public string? CurrentId { get { lock (_gate) return _rotation.Current == null ? null : _rotation.Current.Id; } }
 
         public string[] Issues()
         {
@@ -135,14 +143,14 @@ namespace Mondocanto
         {
             lock (_gate)
             {
-                if (_pendingBar >= 0) Plan.IntensityLevel = _pendingLevel;
+                if (_pendingBar >= 0) _plan.IntensityLevel = _pendingLevel;
                 _pendingBar = -1;
                 _rotation.Skip();
                 StartCurrent();
             }
         }
 
-        public int Remove(string id)
+        public int Remove(string? id)
         {
             lock (_gate)
             {
@@ -151,7 +159,7 @@ namespace Mondocanto
                 if (removed > 0 && current)
                 {
                     // A change that was waiting for the next bar still belongs to the piece that follows.
-                    if (_pendingBar >= 0) Plan.IntensityLevel = _pendingLevel;
+                    if (_pendingBar >= 0) _plan.IntensityLevel = _pendingLevel;
                     _pendingBar = -1;
                     StartCurrent();
                 }
@@ -160,10 +168,15 @@ namespace Mondocanto
         }
 
         /// <summary>Mixes the next frames into an interleaved buffer and advances the playhead.</summary>
-        public void Mix(float[] interleaved, int channels, float volume)
+        public void Mix(float[]? interleaved, int channels, float volume)
         {
+            if (float.IsNaN(volume) || float.IsInfinity(volume))
+                throw new ArgumentOutOfRangeException(nameof(volume), "Volume must be a finite number.");
+            if (channels < 1)
+                throw new ArgumentOutOfRangeException(nameof(channels), "Channel count must be at least 1.");
             if (interleaved == null || interleaved.Length == 0) return;
-            if (channels < 1) channels = 1;
+            if (interleaved.Length % channels != 0)
+                throw new ArgumentException("Interleaved buffer length must be a multiple of channels.", nameof(interleaved));
             int frames = interleaved.Length / channels;
             if (frames <= 0) return;
             lock (_gate)
@@ -207,7 +220,11 @@ namespace Mondocanto
 
         private void SetIntensityLocked(int level)
         {
-            if (_pendingBar < 0 && level == Plan.IntensityLevel) return;
+            if (level == _plan.IntensityLevel)
+            {
+                _pendingBar = -1;
+                return;
+            }
             int here = BarIndexAt(_cursor);
             if (here >= 0)
             {
@@ -225,12 +242,12 @@ namespace Mondocanto
         {
             if (_pendingBar == int.MaxValue)
             {
-                Plan.IntensityLevel = _pendingLevel;
+                _plan.IntensityLevel = _pendingLevel;
                 _pendingBar = -1;
             }
             _origin = _cursor;
             _issues.Clear();
-            Score score = _rotation.Current;
+            Score? score = _rotation.Current;
             if (score == null)
             {
                 _notes = Array.Empty<ScheduledNote>();
@@ -239,7 +256,7 @@ namespace Mondocanto
                 _pendingBar = -1;
                 return;
             }
-            Realization made = Performer.Realize(score, Plan, _issues);
+            Realization made = Performer.Realize(score, _plan, _issues);
             if (_issues.Count > 0 || made.LengthSamples <= 0)
             {
                 _notes = Array.Empty<ScheduledNote>();
@@ -284,13 +301,13 @@ namespace Mondocanto
             _pendingBar = -1;
             if (barIndex < 0 || barIndex >= _bars.Length) return;
             long barAt = _bars[barIndex];
-            Plan.IntensityLevel = level;
-            Score score = _rotation.Current;
+            _plan.IntensityLevel = level;
+            Score? score = _rotation.Current;
             if (score == null) return;
             long barTicks = score.Divisions > 0 && score.BeatsPerBar > 0 ? (long)score.Divisions * score.BeatsPerBar : 0;
             long barTick = barTicks > 0 ? barIndex * barTicks : 0;
             var fresh = new List<string>();
-            Realization made = Performer.Realize(score, Plan, fresh);
+            Realization made = Performer.Realize(score, _plan, fresh);
             _issues.Clear();
             _issues.AddRange(fresh);
             if (fresh.Count > 0 || made.BarSamples.Length <= barIndex)
@@ -299,6 +316,10 @@ namespace Mondocanto
                 for (int i = 0; i < _notes.Length; i++)
                     if (_notes[i].StartSample < barAt && _notes[i].EndSample > barAt) held.Add(_notes[i]);
                 _notes = held.ToArray();
+                long heldEnd = barAt;
+                for (int i = 0; i < _notes.Length; i++)
+                    if (_notes[i].EndSample > heldEnd) heldEnd = _notes[i].EndSample;
+                _end = heldEnd;
                 return;
             }
             long shift = barAt - made.BarSamples[barIndex];
@@ -373,12 +394,69 @@ namespace Mondocanto
 
         private void MixChunk(long cursor, int chunk, int offset)
         {
+            long to = cursor + chunk;
             for (int i = 0; i < _notes.Length; i++)
             {
                 ScheduledNote note = _notes[i];
+                if (note.StartSample >= to) break;
+                if (note.EndSample <= cursor) continue;
                 Synth.Add(note.Timbre, note.Pitch, note.Velocity, note.StartSample, note.EndSample,
-                    Plan.SampleRate, cursor, chunk, _mono, offset);
+                    _plan.SampleRate, cursor, chunk, _mono, offset);
             }
+        }
+
+        private static Score CloneScore(Score source)
+        {
+            Voice[] sourceVoices = source.Voices ?? Array.Empty<Voice>();
+            var voices = new Voice[sourceVoices.Length];
+            for (int i = 0; i < sourceVoices.Length; i++)
+            {
+                Voice v = sourceVoices[i];
+                if (v != null)
+                    voices[i] = new Voice { Id = v.Id, Timbre = v.Timbre, EnterAtLevel = v.EnterAtLevel };
+            }
+            ScoreNote[] sourceNotes = source.Notes ?? Array.Empty<ScoreNote>();
+            var notes = new ScoreNote[sourceNotes.Length];
+            for (int i = 0; i < sourceNotes.Length; i++)
+            {
+                ScoreNote n = sourceNotes[i];
+                if (n != null)
+                    notes[i] = new ScoreNote
+                    {
+                        Voice = n.Voice,
+                        Pitch = n.Pitch,
+                        Start = n.Start,
+                        Duration = n.Duration,
+                        Velocity = n.Velocity,
+                        Articulation = n.Articulation,
+                    };
+            }
+            PhraseMark[] sourcePhrases = source.Phrases ?? Array.Empty<PhraseMark>();
+            var phrases = new PhraseMark[sourcePhrases.Length];
+            for (int i = 0; i < sourcePhrases.Length; i++)
+            {
+                PhraseMark p = sourcePhrases[i];
+                if (p != null)
+                    phrases[i] = new PhraseMark
+                    {
+                        Start = p.Start,
+                        End = p.End,
+                        DynamicFromPerMille = p.DynamicFromPerMille,
+                        DynamicToPerMille = p.DynamicToPerMille,
+                    };
+            }
+            return new Score
+            {
+                Id = source.Id,
+                Title = source.Title,
+                Divisions = source.Divisions,
+                BeatsPerBar = source.BeatsPerBar,
+                TempoBpm = source.TempoBpm,
+                LengthTicks = source.LengthTicks,
+                Voices = voices,
+                Notes = notes,
+                Phrases = phrases,
+            };
         }
 
         private void Write(float[] interleaved, int channels, int frames, float volume)

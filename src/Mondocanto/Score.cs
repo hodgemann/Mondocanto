@@ -25,7 +25,7 @@ namespace Mondocanto
     /// <summary>One voice. It stays silent until the performance intensity reaches <see cref="EnterAtLevel"/>.</summary>
     public sealed class Voice
     {
-        public string Id;
+        public string? Id;
         public Timbre Timbre;
         public int EnterAtLevel;
     }
@@ -59,8 +59,8 @@ namespace Mondocanto
     /// </summary>
     public sealed class Score
     {
-        public string Id;
-        public string Title;
+        public string? Id;
+        public string? Title;
         public int Divisions;
         public int BeatsPerBar = 4;
         public int TempoBpm;

@@ -36,12 +36,43 @@ list it is given.
 
 An existing WAV file is left where it is.
 
-## Build
+## Install
 
-The library targets `netstandard2.1`. The command-line tool and the tests use the .NET SDK
-in `global.json`.
+### Prerequisites
+
+- **Git**
+- **.NET 10 SDK** (`10.0.100` or later, as pinned in `global.json` with `rollForward: latestFeature`)
+
+While the core library (`src/Mondocanto`) targets `netstandard2.1`, both `src/Mondocanto.Cli` and `tests/Mondocanto.Tests` target `net10.0`.
+
+On Windows, install the .NET 10 SDK with `winget` or from the [official .NET downloads page](https://dotnet.microsoft.com/download/dotnet/10.0):
+
+```powershell
+winget install Microsoft.DotNet.SDK.10
+```
+
+Verify the SDK is available:
 
 ```bash
+dotnet --list-sdks
+```
+
+### Clone and verify
+
+No separate initialization script is required; NuGet packages are restored automatically on build or test:
+
+```bash
+git clone https://github.com/hodgemann/Mondocanto.git
+cd Mondocanto
+dotnet test
+```
+
+## Build
+
+The library targets `netstandard2.1`. The command-line tool and the tests target `net10.0` and use the .NET SDK in `global.json`.
+
+```bash
+dotnet build
 dotnet test
 ```
 

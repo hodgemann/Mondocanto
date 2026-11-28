@@ -19,27 +19,30 @@ namespace Mondocanto
 
         public static double Frequency(int pitch)
         {
+            if (pitch < 0 || pitch > 127)
+                throw new ArgumentOutOfRangeException(nameof(pitch), "Pitch must be a MIDI number from 0 to 127.");
             return 440.0 * Math.Pow(2.0, (pitch - 69) / 12.0);
         }
 
         /// <summary>Adds one note into <paramref name="dst"/> at <paramref name="offset"/> for <paramref name="frames"/> frames.</summary>
         public static void Add(Timbre timbre, int pitch, int velocity, long start, long end, int sampleRate,
-            long cursor, int frames, float[] dst, int offset)
+            long cursor, int frames, float[]? dst, int offset)
         {
             if (velocity <= 0 || sampleRate <= 0 || dst == null || frames <= 0) return;
+            if (offset < 0 || frames > dst.Length - offset)
+                throw new ArgumentOutOfRangeException(nameof(offset), "Output slice is outside the destination buffer.");
             long from = cursor;
-            long to = cursor + frames;
+            long to = cursor > long.MaxValue - frames ? long.MaxValue : cursor + frames;
             long overlapStart = from > start ? from : start;
             long overlapEnd = to < end ? to : end;
             if (overlapEnd <= overlapStart) return;
-            long length = end - start;
-            if (length < 1) length = 1;
+            double dur = ((double)end - (double)start) / sampleRate;
+            if (dur <= 0) dur = 1.0 / sampleRate;
             double gain = velocity / 127.0 * HouseStyle.VoiceGain;
             double freq = Frequency(pitch);
             for (long sample = overlapStart; sample < overlapEnd; sample++)
             {
-                double t = (sample - start) / (double)sampleRate;
-                double dur = length / (double)sampleRate;
+                double t = ((double)sample - (double)start) / sampleRate;
                 dst[offset + (int)(sample - from)] += (float)(gain * Wave(timbre, freq, t, dur));
             }
         }
@@ -55,9 +58,18 @@ namespace Mondocanto
             }
         }
 
+        private static double ReleaseEnvelope(double t, double duration, double maxFade)
+        {
+            double fade = Math.Min(maxFade, duration * 0.5);
+            if (fade <= 0 || t <= duration - fade) return 1.0;
+            double release = (duration - t) / fade;
+            return release < 0 ? 0 : release;
+        }
+
         private static double Piano(double freq, double t, double duration)
         {
             double attack = t < 0.004 ? t / 0.004 : 1.0;
+            double release = ReleaseEnvelope(t, duration, 0.015);
             double body = Math.Exp(-3.0 * t / Math.Max(duration, 0.05));
             double sum = 0;
             double weight = 0;
@@ -68,19 +80,19 @@ namespace Mondocanto
                 sum += PianoAmp[h - 1] * decay * Math.Sin(2.0 * Math.PI * freq * h * inharm * t);
                 weight += PianoAmp[h - 1];
             }
-            return attack * body * sum / weight;
+            return attack * release * body * sum / weight;
         }
 
         private static double Strings(double freq, double t, double duration)
         {
             double attack = t < 0.07 ? t / 0.07 : 1.0;
-            double release = duration > 0.1 && t > duration - 0.1 ? (duration - t) / 0.1 : 1.0;
-            if (release < 0) release = 0;
-            double vibrato = freq * (1.0 + 0.003 * Math.Sin(2.0 * Math.PI * 5.0 * t));
+            double release = ReleaseEnvelope(t, duration, 0.1);
+            // Integrate instantaneous frequency f(t) = freq * (1 + 0.003 * sin(2*pi*5*t)) so vibrato depth stays constant over t.
+            double basePhase = 2.0 * Math.PI * freq * t + (0.003 * freq / 5.0) * (1.0 - Math.Cos(2.0 * Math.PI * 5.0 * t));
             double sum = 0, weight = 0;
             for (int h = 1; h <= StringAmp.Length; h++)
             {
-                sum += StringAmp[h - 1] * Math.Sin(2.0 * Math.PI * vibrato * h * t);
+                sum += StringAmp[h - 1] * Math.Sin(basePhase * h);
                 weight += StringAmp[h - 1];
             }
             return attack * release * sum / weight;
@@ -89,8 +101,7 @@ namespace Mondocanto
         private static double Horn(double freq, double t, double duration)
         {
             double attack = t < 0.035 ? t / 0.035 : 1.0;
-            double release = duration > 0.08 && t > duration - 0.08 ? (duration - t) / 0.08 : 1.0;
-            if (release < 0) release = 0;
+            double release = ReleaseEnvelope(t, duration, 0.08);
             double swell = t < duration * 0.25 ? 0.7 + 0.3 * (t / Math.Max(duration * 0.25, 0.0001)) : 1.0;
             double sum = 0, weight = 0;
             for (int h = 1; h <= HornAmp.Length; h++)
@@ -104,6 +115,7 @@ namespace Mondocanto
         private static double Bell(double freq, double t, double duration)
         {
             double attack = t < 0.002 ? t / 0.002 : 1.0;
+            double release = ReleaseEnvelope(t, duration, 0.015);
             // Our bell preset: inharmonic partials, higher ones dying first. Not a copied FM patch.
             double sum = 0, weight = 0;
             for (int h = 0; h < BellRatio.Length; h++)
@@ -112,7 +124,7 @@ namespace Mondocanto
                 sum += BellAmp[h] * decay * Math.Sin(2.0 * Math.PI * freq * BellRatio[h] * t);
                 weight += BellAmp[h];
             }
-            return attack * sum / weight;
+            return attack * release * sum / weight;
         }
     }
 }

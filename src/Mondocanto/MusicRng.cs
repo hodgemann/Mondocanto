@@ -11,7 +11,7 @@ namespace Mondocanto
     {
         private ulong _state;
 
-        public MusicRng(int seed, string stream)
+        public MusicRng(int seed, string? stream)
         {
             ulong hash = 14695981039346656037UL;
             string name = stream ?? "";

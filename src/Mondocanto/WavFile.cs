@@ -14,7 +14,7 @@ namespace Mondocanto
     {
         public static void Write(string path, int sampleRate, Conductor conductor, long frames)
         {
-            if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("a path is required", nameof(path));
+            if (path == null || string.IsNullOrWhiteSpace(path)) throw new ArgumentException("a path is required", nameof(path));
             if (sampleRate <= 0) throw new ArgumentException("sample rate must be positive", nameof(sampleRate));
             if (conductor == null) throw new ArgumentNullException(nameof(conductor));
             if (frames < 0) throw new ArgumentException("frame count must be zero or positive", nameof(frames));
@@ -28,7 +28,7 @@ namespace Mondocanto
             long bytes = frames * 2L;
             var buffer = new float[4096];
             var pcm = new byte[buffer.Length * 2];
-            FileStream stream = null;
+            FileStream? stream = null;
             bool opened = false;
             try
             {
