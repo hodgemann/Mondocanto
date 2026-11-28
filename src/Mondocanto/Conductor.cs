@@ -1,0 +1,417 @@
+using System;
+using System.Collections.Generic;
+
+namespace Mondocanto
+{
+    public struct ScheduledNote
+    {
+        public int Index;
+        public int Voice;
+        public int Pitch;
+        public int Velocity;
+        public Timbre Timbre;
+        public long Tick;
+        public long StartSample;
+        public long EndSample;
+    }
+
+    /// <summary>The pieces in playback order. Removing an id drops every copy of it. Skip wraps.</summary>
+    public sealed class Rotation
+    {
+        private readonly List<Score> _scores = new List<Score>();
+        private int _index;
+
+        public int Count => _scores.Count;
+
+        public Score Current => _scores.Count == 0 ? null : _scores[_index];
+
+        public void Add(Score score)
+        {
+            if (score == null) throw new ArgumentNullException(nameof(score));
+            _scores.Add(score);
+        }
+
+        public string[] Ids()
+        {
+            var ids = new string[_scores.Count];
+            for (int i = 0; i < ids.Length; i++) ids[i] = _scores[i].Id ?? "";
+            return ids;
+        }
+
+        public Score[] ToArray()
+        {
+            var copy = new Score[_scores.Count];
+            for (int i = 0; i < copy.Length; i++) copy[i] = _scores[i];
+            return copy;
+        }
+
+        public void Skip()
+        {
+            if (_scores.Count == 0) return;
+            _index = (_index + 1) % _scores.Count;
+        }
+
+        /// <summary>Removes every entry with this id. Returns how many were removed.</summary>
+        public int Remove(string id)
+        {
+            int removed = 0;
+            int i = 0;
+            while (i < _scores.Count)
+            {
+                if (string.Equals(_scores[i].Id, id, StringComparison.Ordinal))
+                {
+                    _scores.RemoveAt(i);
+                    removed++;
+                    if (i < _index) _index--;
+                }
+                else i++;
+            }
+            if (_scores.Count == 0 || _index < 0) _index = 0;
+            else if (_index >= _scores.Count) _index = 0;
+            return removed;
+        }
+    }
+
+    /// <summary>
+    /// Plays a rotation. Intensity changes take effect on the next bar line so a chord is not cut in half.
+    /// Skip and a removed current piece start the next piece at once. An empty rotation is silence.
+    /// The conductor copies the rotation it is given. Skip and remove on this object are what playback follows.
+    /// </summary>
+    public sealed class Conductor
+    {
+        private readonly object _gate = new object();
+        private readonly Rotation _rotation = new Rotation();
+        private readonly List<string> _issues = new List<string>();
+        private ScheduledNote[] _notes = Array.Empty<ScheduledNote>();
+        private long[] _bars = Array.Empty<long>();
+        private long _cursor;
+        private long _origin;
+        private long _end = long.MaxValue;
+        private int _pendingBar = -1;
+        private int _pendingLevel;
+        private float[] _mono = Array.Empty<float>();
+
+        public PerformancePlan Plan { get; }
+
+        public Conductor(Rotation rotation, PerformancePlan plan)
+        {
+            if (rotation == null) throw new ArgumentNullException(nameof(rotation));
+            if (plan == null) throw new ArgumentNullException(nameof(plan));
+            if (plan.SampleRate <= 0) plan.SampleRate = HouseStyle.DefaultSampleRate;
+            Score[] scores = rotation.ToArray();
+            for (int i = 0; i < scores.Length; i++) _rotation.Add(scores[i]);
+            Plan = plan;
+            StartCurrent();
+        }
+
+        public long Position { get { lock (_gate) return _cursor; } }
+
+        public string CurrentId { get { lock (_gate) return _rotation.Current == null ? null : _rotation.Current.Id; } }
+
+        public string[] Issues()
+        {
+            lock (_gate) return _issues.ToArray();
+        }
+
+        public ScheduledNote[] Scheduled()
+        {
+            lock (_gate)
+            {
+                var copy = new ScheduledNote[_notes.Length];
+                Array.Copy(_notes, copy, _notes.Length);
+                return copy;
+            }
+        }
+
+        public void SetIntensity(int level)
+        {
+            lock (_gate) SetIntensityLocked(level);
+        }
+
+        public void Skip()
+        {
+            lock (_gate)
+            {
+                if (_pendingBar >= 0) Plan.IntensityLevel = _pendingLevel;
+                _pendingBar = -1;
+                _rotation.Skip();
+                StartCurrent();
+            }
+        }
+
+        public int Remove(string id)
+        {
+            lock (_gate)
+            {
+                bool current = _rotation.Current != null && string.Equals(_rotation.Current.Id, id, StringComparison.Ordinal);
+                int removed = _rotation.Remove(id);
+                if (removed > 0 && current)
+                {
+                    // A change that was waiting for the next bar still belongs to the piece that follows.
+                    if (_pendingBar >= 0) Plan.IntensityLevel = _pendingLevel;
+                    _pendingBar = -1;
+                    StartCurrent();
+                }
+                return removed;
+            }
+        }
+
+        /// <summary>Mixes the next frames into an interleaved buffer and advances the playhead.</summary>
+        public void Mix(float[] interleaved, int channels, float volume)
+        {
+            if (interleaved == null || interleaved.Length == 0) return;
+            if (channels < 1) channels = 1;
+            int frames = interleaved.Length / channels;
+            if (frames <= 0) return;
+            lock (_gate)
+            {
+                if (_mono.Length < frames) _mono = new float[frames];
+                for (int i = 0; i < frames; i++) _mono[i] = 0f;
+                int done = 0;
+                while (done < frames)
+                {
+                    if (_pendingBar >= 0 && _pendingBar < _bars.Length && _cursor >= _bars[_pendingBar])
+                        ApplyAtBar();
+                    if (_cursor >= _end)
+                    {
+                        if (!AdvancePiece())
+                        {
+                            done = frames;
+                            break;
+                        }
+                        continue;
+                    }
+                    long room = _end - _cursor;
+                    int chunk = room > frames - done ? frames - done : (int)room;
+                    if (_pendingBar >= 0 && _pendingBar < _bars.Length)
+                    {
+                        long until = _bars[_pendingBar] - _cursor;
+                        if (until <= 0)
+                        {
+                            ApplyAtBar();
+                            continue;
+                        }
+                        if (until < chunk) chunk = (int)until;
+                    }
+                    if (chunk <= 0) break;
+                    MixChunk(_cursor, chunk, done);
+                    _cursor += chunk;
+                    done += chunk;
+                }
+                Write(interleaved, channels, frames, volume);
+            }
+        }
+
+        private void SetIntensityLocked(int level)
+        {
+            if (_pendingBar < 0 && level == Plan.IntensityLevel) return;
+            int here = BarIndexAt(_cursor);
+            if (here >= 0)
+            {
+                _pendingLevel = level;
+                _pendingBar = here;
+                ApplyAtBar();
+                return;
+            }
+            int next = NextBarAfter(_cursor);
+            _pendingLevel = level;
+            _pendingBar = next < 0 ? int.MaxValue : next;
+        }
+
+        private void StartCurrent()
+        {
+            if (_pendingBar == int.MaxValue)
+            {
+                Plan.IntensityLevel = _pendingLevel;
+                _pendingBar = -1;
+            }
+            _origin = _cursor;
+            _issues.Clear();
+            Score score = _rotation.Current;
+            if (score == null)
+            {
+                _notes = Array.Empty<ScheduledNote>();
+                _bars = Array.Empty<long>();
+                _end = long.MaxValue;
+                _pendingBar = -1;
+                return;
+            }
+            Realization made = Performer.Realize(score, Plan, _issues);
+            if (_issues.Count > 0 || made.LengthSamples <= 0)
+            {
+                _notes = Array.Empty<ScheduledNote>();
+                _bars = Array.Empty<long>();
+                _end = _origin;
+                _pendingBar = -1;
+                return;
+            }
+            _notes = ToAbsolute(made.Notes, _origin);
+            _bars = new long[made.BarSamples.Length];
+            for (int i = 0; i < _bars.Length; i++) _bars[i] = made.BarSamples[i] + _origin;
+            _end = _origin + made.LengthSamples;
+            _pendingBar = -1;
+        }
+
+        private bool AdvancePiece()
+        {
+            if (_rotation.Count == 0)
+            {
+                _end = long.MaxValue;
+                return false;
+            }
+            // A zero-length or rejected piece yields to the next one. Stop if every piece is empty,
+            // so a rotation of rests cannot spin inside one mix.
+            int guard = _rotation.Count;
+            do
+            {
+                _rotation.Skip();
+                StartCurrent();
+                if (_end > _cursor) return true;
+                guard--;
+            }
+            while (guard > 0);
+            _end = long.MaxValue;
+            return false;
+        }
+
+        private void ApplyAtBar()
+        {
+            int barIndex = _pendingBar;
+            int level = _pendingLevel;
+            _pendingBar = -1;
+            if (barIndex < 0 || barIndex >= _bars.Length) return;
+            long barAt = _bars[barIndex];
+            Plan.IntensityLevel = level;
+            Score score = _rotation.Current;
+            if (score == null) return;
+            long barTicks = score.Divisions > 0 && score.BeatsPerBar > 0 ? (long)score.Divisions * score.BeatsPerBar : 0;
+            long barTick = barTicks > 0 ? barIndex * barTicks : 0;
+            var fresh = new List<string>();
+            Realization made = Performer.Realize(score, Plan, fresh);
+            _issues.Clear();
+            _issues.AddRange(fresh);
+            if (fresh.Count > 0 || made.BarSamples.Length <= barIndex)
+            {
+                var held = new List<ScheduledNote>();
+                for (int i = 0; i < _notes.Length; i++)
+                    if (_notes[i].StartSample < barAt && _notes[i].EndSample > barAt) held.Add(_notes[i]);
+                _notes = held.ToArray();
+                return;
+            }
+            long shift = barAt - made.BarSamples[barIndex];
+            var kept = new List<ScheduledNote>();
+            for (int i = 0; i < _notes.Length; i++)
+            {
+                ScheduledNote old = _notes[i];
+                if (old.Tick >= barTick) continue;
+                if (old.StartSample < barAt)
+                {
+                    if (old.EndSample > barAt) kept.Add(old);
+                    continue;
+                }
+                // Written before the bar, but the old roll has not sounded it yet.
+                RealizedNote replay = default;
+                bool found = false;
+                for (int n = 0; n < made.Notes.Length; n++)
+                    if (made.Notes[n].Index == old.Index) { replay = made.Notes[n]; found = true; break; }
+                if (found)
+                {
+                    long replayStart = replay.StartSample + shift;
+                    if (replayStart >= barAt && replay.EndSample + shift > replayStart)
+                    {
+                        kept.Add(FromRealization(replay, shift));
+                        continue;
+                    }
+                }
+                if (old.EndSample > barAt) kept.Add(old);
+            }
+            for (int i = 0; i < made.Notes.Length; i++)
+            {
+                RealizedNote note = made.Notes[i];
+                if (note.Tick < barTick) continue;
+                long start = note.StartSample + shift;
+                if (start < barAt || note.EndSample + shift <= start) continue;
+                kept.Add(FromRealization(note, shift));
+            }
+            kept.Sort(delegate (ScheduledNote a, ScheduledNote b)
+            {
+                int cmp = a.StartSample.CompareTo(b.StartSample);
+                if (cmp != 0) return cmp;
+                cmp = a.Pitch.CompareTo(b.Pitch);
+                if (cmp != 0) return cmp;
+                cmp = a.Voice.CompareTo(b.Voice);
+                if (cmp != 0) return cmp;
+                return a.Index.CompareTo(b.Index);
+            });
+            _notes = kept.ToArray();
+            var bars = new long[made.BarSamples.Length];
+            for (int i = 0; i < bars.Length; i++)
+                bars[i] = i < barIndex && i < _bars.Length ? _bars[i] : made.BarSamples[i] + shift;
+            _bars = bars;
+            long endSample = shift + made.LengthSamples;
+            for (int i = 0; i < _notes.Length; i++)
+                if (_notes[i].EndSample > endSample) endSample = _notes[i].EndSample;
+            _end = endSample;
+        }
+
+        private int BarIndexAt(long cursor)
+        {
+            for (int i = 0; i < _bars.Length; i++)
+                if (_bars[i] == cursor) return i;
+            return -1;
+        }
+
+        private int NextBarAfter(long cursor)
+        {
+            for (int i = 0; i < _bars.Length; i++)
+                if (_bars[i] > cursor) return i;
+            return -1;
+        }
+
+        private void MixChunk(long cursor, int chunk, int offset)
+        {
+            for (int i = 0; i < _notes.Length; i++)
+            {
+                ScheduledNote note = _notes[i];
+                Synth.Add(note.Timbre, note.Pitch, note.Velocity, note.StartSample, note.EndSample,
+                    Plan.SampleRate, cursor, chunk, _mono, offset);
+            }
+        }
+
+        private void Write(float[] interleaved, int channels, int frames, float volume)
+        {
+            for (int i = 0; i < frames; i++)
+            {
+                float sample = (float)Math.Tanh(_mono[i]) * volume;
+                int at = i * channels;
+                for (int c = 0; c < channels; c++) interleaved[at + c] = sample;
+            }
+        }
+
+        private static ScheduledNote[] ToAbsolute(RealizedNote[] notes, long origin)
+        {
+            var scheduled = new ScheduledNote[notes.Length];
+            for (int i = 0; i < notes.Length; i++)
+            {
+                RealizedNote note = notes[i];
+                scheduled[i] = FromRealization(note, origin);
+            }
+            return scheduled;
+        }
+
+        private static ScheduledNote FromRealization(RealizedNote note, long shift)
+        {
+            return new ScheduledNote
+            {
+                Index = note.Index,
+                Voice = note.Voice,
+                Pitch = note.Pitch,
+                Velocity = note.Velocity,
+                Timbre = note.Timbre,
+                Tick = note.Tick,
+                StartSample = note.StartSample + shift,
+                EndSample = note.EndSample + shift,
+            };
+        }
+    }
+}

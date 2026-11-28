@@ -1,0 +1,115 @@
+using System;
+
+namespace Mondocanto
+{
+    /// <summary>
+    /// Additive voices for the four house timbres. Each note's phase starts at zero, so a performance
+    /// renders to the same samples every time. This is a preliminary instrument, not a sampled orchestra.
+    /// </summary>
+    public static class Synth
+    {
+        private static readonly double[] PianoAmp = { 1, 0.35, 0.18, 0.10, 0.06, 0.04 };
+        private static readonly double[] StringAmp = { 1, 0.55, 0.30, 0.18, 0.10 };
+        private static readonly double[] HornAmp = { 1, 0.2, 0.55, 0.12, 0.3 };
+        private static readonly double[] BellRatio = { 1.0, 2.0, 2.99, 4.2, 5.4 };
+        private static readonly double[] BellAmp = { 1, 0.6, 0.4, 0.25, 0.15 };
+
+        public static double Frequency(int pitch)
+        {
+            return 440.0 * Math.Pow(2.0, (pitch - 69) / 12.0);
+        }
+
+        /// <summary>Adds one note into <paramref name="dst"/> at <paramref name="offset"/> for <paramref name="frames"/> frames.</summary>
+        public static void Add(Timbre timbre, int pitch, int velocity, long start, long end, int sampleRate,
+            long cursor, int frames, float[] dst, int offset)
+        {
+            if (velocity <= 0 || sampleRate <= 0 || dst == null || frames <= 0) return;
+            long from = cursor;
+            long to = cursor + frames;
+            long overlapStart = from > start ? from : start;
+            long overlapEnd = to < end ? to : end;
+            if (overlapEnd <= overlapStart) return;
+            long length = end - start;
+            if (length < 1) length = 1;
+            double gain = velocity / 127.0 * HouseStyle.VoiceGain;
+            double freq = Frequency(pitch);
+            for (long sample = overlapStart; sample < overlapEnd; sample++)
+            {
+                double t = (sample - start) / (double)sampleRate;
+                double dur = length / (double)sampleRate;
+                dst[offset + (int)(sample - from)] += (float)(gain * Wave(timbre, freq, t, dur));
+            }
+        }
+
+        public static double Wave(Timbre timbre, double freq, double t, double duration)
+        {
+            switch (timbre)
+            {
+                case Timbre.Strings: return Strings(freq, t, duration);
+                case Timbre.Horn: return Horn(freq, t, duration);
+                case Timbre.Bell: return Bell(freq, t, duration);
+                default: return Piano(freq, t, duration);
+            }
+        }
+
+        private static double Piano(double freq, double t, double duration)
+        {
+            double attack = t < 0.004 ? t / 0.004 : 1.0;
+            double body = Math.Exp(-3.0 * t / Math.Max(duration, 0.05));
+            double sum = 0;
+            double weight = 0;
+            for (int h = 1; h <= PianoAmp.Length; h++)
+            {
+                double inharm = 1.0 + 0.00015 * h * h;
+                double decay = Math.Exp(-h * 1.4 * t / Math.Max(duration, 0.05));
+                sum += PianoAmp[h - 1] * decay * Math.Sin(2.0 * Math.PI * freq * h * inharm * t);
+                weight += PianoAmp[h - 1];
+            }
+            return attack * body * sum / weight;
+        }
+
+        private static double Strings(double freq, double t, double duration)
+        {
+            double attack = t < 0.07 ? t / 0.07 : 1.0;
+            double release = duration > 0.1 && t > duration - 0.1 ? (duration - t) / 0.1 : 1.0;
+            if (release < 0) release = 0;
+            double vibrato = freq * (1.0 + 0.003 * Math.Sin(2.0 * Math.PI * 5.0 * t));
+            double sum = 0, weight = 0;
+            for (int h = 1; h <= StringAmp.Length; h++)
+            {
+                sum += StringAmp[h - 1] * Math.Sin(2.0 * Math.PI * vibrato * h * t);
+                weight += StringAmp[h - 1];
+            }
+            return attack * release * sum / weight;
+        }
+
+        private static double Horn(double freq, double t, double duration)
+        {
+            double attack = t < 0.035 ? t / 0.035 : 1.0;
+            double release = duration > 0.08 && t > duration - 0.08 ? (duration - t) / 0.08 : 1.0;
+            if (release < 0) release = 0;
+            double swell = t < duration * 0.25 ? 0.7 + 0.3 * (t / Math.Max(duration * 0.25, 0.0001)) : 1.0;
+            double sum = 0, weight = 0;
+            for (int h = 1; h <= HornAmp.Length; h++)
+            {
+                sum += HornAmp[h - 1] * Math.Sin(2.0 * Math.PI * freq * h * t);
+                weight += HornAmp[h - 1];
+            }
+            return attack * release * swell * sum / weight;
+        }
+
+        private static double Bell(double freq, double t, double duration)
+        {
+            double attack = t < 0.002 ? t / 0.002 : 1.0;
+            // Our bell preset: inharmonic partials, higher ones dying first. Not a copied FM patch.
+            double sum = 0, weight = 0;
+            for (int h = 0; h < BellRatio.Length; h++)
+            {
+                double decay = Math.Exp(-(h + 1) * 2.2 * t / Math.Max(duration, 0.05));
+                sum += BellAmp[h] * decay * Math.Sin(2.0 * Math.PI * freq * BellRatio[h] * t);
+                weight += BellAmp[h];
+            }
+            return attack * sum / weight;
+        }
+    }
+}

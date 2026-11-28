@@ -1,0 +1,409 @@
+using System;
+using System.Collections.Generic;
+
+namespace Mondocanto
+{
+    /// <summary>How to read a score. Expression 0 is the page. Intensity chooses which voices enter.</summary>
+    public sealed class PerformancePlan
+    {
+        public int Seed;
+        public int IntensityLevel;
+        public int Expression;
+        public int SampleRate;
+
+        public PerformancePlan(int seed, int intensityLevel, int expression, int sampleRate)
+        {
+            Seed = seed;
+            IntensityLevel = intensityLevel;
+            Expression = expression;
+            SampleRate = sampleRate;
+        }
+    }
+
+    public struct RealizedNote
+    {
+        public int Index;
+        public int Voice;
+        public int Pitch;
+        public int Velocity;
+        public Timbre Timbre;
+        public long Tick;
+        public long StartSample;
+        public long EndSample;
+    }
+
+    /// <summary>One performance of a score, in sample indexes measured from the start of the piece.</summary>
+    public sealed class Realization
+    {
+        public RealizedNote[] Notes = Array.Empty<RealizedNote>();
+        public long[] BarSamples = Array.Empty<long>();
+        public long LengthSamples;
+    }
+
+    /// <summary>
+    /// Turns a score and a plan into note times. The same score, seed, expression, intensity and sample rate
+    /// always produce the same samples. Content problems are reported in <paramref name="issues"/> and produce
+    /// an empty realization. They are not thrown.
+    /// </summary>
+    public static class Performer
+    {
+        private struct Work
+        {
+            public int Index;
+            public int Voice;
+            public int Pitch;
+            public int Velocity;
+            public long Start;
+            public long Duration;
+            public Timbre Timbre;
+        }
+
+        public static Realization Realize(Score score, PerformancePlan plan, IList<string> issues)
+        {
+            if (issues == null) throw new ArgumentNullException(nameof(issues));
+            int before = issues.Count;
+            long nominal;
+            if (!Validate(score, plan, issues, out nominal)) return new Realization();
+            Realization made = Build(score, plan, nominal, issues);
+            if (issues.Count > before) return new Realization();
+            return made;
+        }
+
+        private static bool Validate(Score score, PerformancePlan plan, IList<string> issues, out long nominal)
+        {
+            int before = issues.Count;
+            nominal = 0;
+            if (score == null) { issues.Add("music.score: missing score"); return false; }
+            if (plan == null) { issues.Add("music.plan: missing plan"); return false; }
+            if (plan.SampleRate <= 0) issues.Add("music.rate: sample rate must be a positive number of samples per second");
+            if (plan.Expression < 0) issues.Add("music.expression: expression must be zero or positive");
+            if (string.IsNullOrWhiteSpace(score.Id)) issues.Add("music.score: an id is required");
+            if (score.Divisions <= 0) issues.Add("music.score: divisions (ticks per quarter) must be positive");
+            if (score.BeatsPerBar <= 0) issues.Add("music.score: beats per bar must be positive");
+            if (score.TempoBpm <= 0) issues.Add("music.score: tempo must be a positive number of quarters per minute");
+            if (score.LengthTicks < 0) issues.Add("music.score: length must be zero (derive it) or positive");
+            Voice[] voices = score.Voices ?? Array.Empty<Voice>();
+            var seen = new List<string>();
+            for (int i = 0; i < voices.Length; i++)
+            {
+                Voice voice = voices[i];
+                if (voice == null) { issues.Add("music.voice: voice " + i + " is missing"); continue; }
+                if (string.IsNullOrWhiteSpace(voice.Id)) issues.Add("music.voice: voice " + i + " needs an id");
+                else if (seen.Contains(voice.Id)) issues.Add("music.voice: duplicate id '" + voice.Id + "'");
+                else seen.Add(voice.Id);
+            }
+            ScoreNote[] notes = score.Notes ?? Array.Empty<ScoreNote>();
+            long end = 0;
+            for (int i = 0; i < notes.Length; i++)
+            {
+                ScoreNote note = notes[i];
+                if (note == null) { issues.Add("music.note: note " + i + " is missing"); continue; }
+                if (note.Voice < 0 || note.Voice >= voices.Length || voices[note.Voice] == null)
+                    issues.Add("music.note: note " + i + " names a voice that is not in the score");
+                if (note.Pitch < 0 || note.Pitch > 127)
+                    issues.Add("music.note: note " + i + " pitch must be a MIDI number from 0 to 127");
+                if (note.Start < 0) issues.Add("music.note: note " + i + " starts before the score");
+                if (note.Duration <= 0) issues.Add("music.note: note " + i + " duration must be positive");
+                if (note.Velocity < 1 || note.Velocity > 127)
+                    issues.Add("music.note: note " + i + " velocity must be a MIDI velocity from 1 to 127");
+                if (note.Start >= 0 && note.Duration > 0 && note.Start > long.MaxValue - note.Duration)
+                    issues.Add("music.note: note " + i + " length overflows");
+                else if (note.Start >= 0 && note.Duration > 0 && note.Start + note.Duration > end) end = note.Start + note.Duration;
+                if (score.LengthTicks > 0 && note.Start >= 0 && note.Duration > 0
+                    && note.Start <= long.MaxValue - note.Duration
+                    && note.Start + note.Duration > score.LengthTicks)
+                    issues.Add("music.note: note " + i + " ends after the written length");
+            }
+            PhraseMark[] phrases = score.Phrases ?? Array.Empty<PhraseMark>();
+            for (int i = 0; i < phrases.Length; i++)
+            {
+                PhraseMark phrase = phrases[i];
+                if (phrase == null) { issues.Add("music.phrase: phrase " + i + " is missing"); continue; }
+                if (phrase.Start < 0 || phrase.End <= phrase.Start)
+                    issues.Add("music.phrase: phrase " + i + " needs a positive span");
+                if (phrase.DynamicFromPerMille < 0 || phrase.DynamicToPerMille < 0)
+                    issues.Add("music.phrase: phrase " + i + " dynamics must be zero or positive");
+                if (phrase.End > end) end = phrase.End;
+            }
+            if (score.LengthTicks > 0) nominal = score.LengthTicks;
+            else if (end > 0) nominal = end;
+            else if (score.Divisions > 0 && score.BeatsPerBar > 0) nominal = (long)score.Divisions * score.BeatsPerBar;
+            if (nominal < 0) issues.Add("music.score: length overflowed");
+            long barTicks = score.Divisions > 0 && score.BeatsPerBar > 0 ? (long)score.Divisions * score.BeatsPerBar : 0;
+            if (barTicks > 0 && nominal / barTicks > int.MaxValue - 1)
+                issues.Add("music.length: the bar count does not fit in one array");
+            return issues.Count == before;
+        }
+
+        private static Realization Build(Score score, PerformancePlan plan, long nominal, IList<string> issues)
+        {
+            Voice[] voices = score.Voices ?? Array.Empty<Voice>();
+            ScoreNote[] notes = score.Notes ?? Array.Empty<ScoreNote>();
+            PhraseMark[] phrases = score.Phrases ?? Array.Empty<PhraseMark>();
+            var work = new List<Work>();
+            for (int i = 0; i < notes.Length; i++)
+            {
+                ScoreNote note = notes[i];
+                if (voices[note.Voice].EnterAtLevel > plan.IntensityLevel) continue;
+                work.Add(new Work
+                {
+                    Index = i,
+                    Voice = note.Voice,
+                    Pitch = note.Pitch,
+                    Velocity = note.Velocity,
+                    Start = note.Start,
+                    Duration = note.Duration,
+                    Timbre = voices[note.Voice].Timbre,
+                });
+            }
+            work.Sort(delegate (Work a, Work b)
+            {
+                int cmp = a.Voice.CompareTo(b.Voice);
+                if (cmp != 0) return cmp;
+                cmp = a.Start.CompareTo(b.Start);
+                if (cmp != 0) return cmp;
+                cmp = a.Pitch.CompareTo(b.Pitch);
+                if (cmp != 0) return cmp;
+                return a.Index.CompareTo(b.Index);
+            });
+            for (int i = 0; i < work.Count; i++)
+            {
+                Work note = work[i];
+                // One voice is one line: a later onset ends a legato. Notes that start together do not cut each other.
+                long next = long.MaxValue;
+                for (int j = i + 1; j < work.Count && work[j].Voice == note.Voice; j++)
+                {
+                    if (work[j].Start > note.Start) { next = work[j].Start; break; }
+                }
+                long duration = note.Duration;
+                if (notes[note.Index].Articulation == Articulation.Staccato)
+                    duration = Math.Max(1, duration / 2);
+                else if (notes[note.Index].Articulation == Articulation.Legato)
+                {
+                    long extended = duration + duration / 50;
+                    if (next > note.Start && extended > next - note.Start) extended = next - note.Start;
+                    if (extended < 1) extended = 1;
+                    duration = extended;
+                }
+                int dynamic = DynamicAt(phrases, note.Start);
+                long velocity = (long)note.Velocity * dynamic / 1000L;
+                if (notes[note.Index].Articulation == Articulation.Accent) velocity = velocity * 115L / 100L;
+                if (velocity > int.MaxValue) velocity = int.MaxValue;
+                if (velocity < 0) velocity = 0;
+                note.Duration = duration;
+                note.Velocity = (int)velocity;
+                work[i] = note;
+            }
+
+            long maxTick = nominal;
+            for (int i = 0; i < work.Count; i++)
+            {
+                long end = work[i].Start + work[i].Duration;
+                if (end > maxTick) maxTick = end;
+            }
+            if (maxTick > int.MaxValue - 1)
+            {
+                issues.Add("music.length: the tick count does not fit in one array");
+                return new Realization();
+            }
+
+            int[] phraseOrder = PhraseOrder(phrases);
+            int[] gain = new int[phrases.Length];
+            var rng = new MusicRng(plan.Seed, "rubato");
+            for (int i = 0; i < phraseOrder.Length; i++)
+                gain[phraseOrder[i]] = HouseStyle.PhraseGainMin + rng.NextInt(HouseStyle.PhraseGainSpan);
+            int response = HouseStyle.IntensityResponse(plan.IntensityLevel);
+
+            int ticks = (int)maxTick;
+            long[] tickSample = new long[ticks + 1];
+            long samples = 0;
+            long remainder = 0;
+            long denom;
+            try { denom = checked((long)score.TempoBpm * score.Divisions * 1000L); }
+            catch (OverflowException)
+            {
+                issues.Add("music.tempo: the tempo map does not fit in 64-bit sample time");
+                return new Realization();
+            }
+            if (denom <= 0)
+            {
+                issues.Add("music.tempo: the tempo map does not fit in 64-bit sample time");
+                return new Realization();
+            }
+            try
+            {
+                for (int tick = 0; tick < ticks; tick++)
+                {
+                    tickSample[tick] = samples;
+                    long stretch = StretchAt(phrases, gain, response, plan.Expression, tick);
+                    long numer = checked((long)plan.SampleRate * 60L * stretch);
+                    remainder = checked(remainder + numer);
+                    samples = checked(samples + remainder / denom);
+                    remainder %= denom;
+                }
+            }
+            catch (OverflowException)
+            {
+                issues.Add("music.tempo: the tempo map does not fit in 64-bit sample time");
+                return new Realization();
+            }
+            tickSample[ticks] = samples;
+
+            long roll;
+            if (!TryChordRoll(plan.Expression, plan.SampleRate, response, out roll))
+            {
+                issues.Add("music.tempo: the chord roll does not fit in 64-bit sample time");
+                return new Realization();
+            }
+
+            work.Sort(delegate (Work a, Work b)
+            {
+                int cmp = a.Start.CompareTo(b.Start);
+                if (cmp != 0) return cmp;
+                cmp = a.Pitch.CompareTo(b.Pitch);
+                if (cmp != 0) return cmp;
+                cmp = a.Voice.CompareTo(b.Voice);
+                if (cmp != 0) return cmp;
+                return a.Index.CompareTo(b.Index);
+            });
+
+            var realized = new RealizedNote[work.Count];
+            int group = 0;
+            while (group < work.Count)
+            {
+                int groupEnd = group + 1;
+                while (groupEnd < work.Count && work[groupEnd].Start == work[group].Start) groupEnd++;
+                int count = groupEnd - group;
+                for (int i = group; i < groupEnd; i++)
+                {
+                    Work note = work[i];
+                    long delay = count <= 1 ? 0 : roll * (i - group) / (count - 1);
+                    long startTick = note.Start;
+                    long endTick = note.Start + note.Duration;
+                    if (endTick > maxTick) endTick = maxTick;
+                    if (endTick < startTick) endTick = startTick;
+                    if (startTick < 0 || endTick < 0 || startTick > ticks || endTick > ticks)
+                    {
+                        issues.Add("music.note: note time does not fit the tempo map");
+                        return new Realization();
+                    }
+                    long startSample = tickSample[(int)startTick] + delay;
+                    long endSample = tickSample[(int)endTick] + delay;
+                    if (endSample <= startSample) endSample = startSample + 1;
+                    realized[i] = new RealizedNote
+                    {
+                        Index = note.Index,
+                        Voice = note.Voice,
+                        Pitch = note.Pitch,
+                        Velocity = note.Velocity,
+                        Timbre = note.Timbre,
+                        Tick = note.Start,
+                        StartSample = startSample,
+                        EndSample = endSample,
+                    };
+                }
+                group = groupEnd;
+            }
+
+            long barTicks = (long)score.BeatsPerBar * score.Divisions;
+            int bars = (int)(nominal / barTicks) + 1;
+            var barSamples = new long[bars];
+            for (int i = 0; i < bars; i++)
+            {
+                long tick = i * barTicks;
+                if (tick > maxTick) tick = maxTick;
+                barSamples[i] = tickSample[(int)tick];
+            }
+            long lengthAt = nominal <= maxTick ? nominal : maxTick;
+            long length = tickSample[(int)lengthAt];
+            for (int i = 0; i < realized.Length; i++)
+                if (realized[i].EndSample > length) length = realized[i].EndSample;
+            return new Realization { Notes = realized, BarSamples = barSamples, LengthSamples = length };
+        }
+
+        private static int DynamicAt(PhraseMark[] phrases, long tick)
+        {
+            int winner = -1;
+            for (int i = 0; i < phrases.Length; i++)
+            {
+                PhraseMark phrase = phrases[i];
+                if (phrase == null || tick < phrase.Start || tick >= phrase.End) continue;
+                if (winner < 0 || phrase.Start > phrases[winner].Start ||
+                    (phrase.Start == phrases[winner].Start && phrase.End > phrases[winner].End))
+                    winner = i;
+            }
+            if (winner < 0) return 1000;
+            PhraseMark mark = phrases[winner];
+            long span = mark.End - mark.Start;
+            if (span < 1) span = 1;
+            long value = mark.DynamicFromPerMille + (mark.DynamicToPerMille - (long)mark.DynamicFromPerMille) * (tick - mark.Start) / span;
+            if (value < 0) return 0;
+            if (value > int.MaxValue) return int.MaxValue;
+            return (int)value;
+        }
+
+        private static int[] PhraseOrder(PhraseMark[] phrases)
+        {
+            var order = new int[phrases.Length];
+            for (int i = 0; i < order.Length; i++) order[i] = i;
+            Array.Sort(order, delegate (int a, int b)
+            {
+                PhraseMark pa = phrases[a], pb = phrases[b];
+                int cmp = pa.Start.CompareTo(pb.Start);
+                if (cmp != 0) return cmp;
+                cmp = pa.End.CompareTo(pb.End);
+                if (cmp != 0) return cmp;
+                return a.CompareTo(b);
+            });
+            return order;
+        }
+
+        private static long StretchAt(PhraseMark[] phrases, int[] gain, int response, int expression, long tick)
+        {
+            int winner = -1;
+            for (int i = 0; i < phrases.Length; i++)
+            {
+                PhraseMark phrase = phrases[i];
+                if (tick < phrase.Start || tick >= phrase.End) continue;
+                if (winner < 0 || phrase.Start > phrases[winner].Start ||
+                    (phrase.Start == phrases[winner].Start && phrase.End > phrases[winner].End))
+                    winner = i;
+            }
+            if (winner < 0 || expression == 0) return 1000;
+            PhraseMark mark = phrases[winner];
+            long span = mark.End - mark.Start;
+            if (span < 1) span = 1;
+            long u = (tick - mark.Start) * 1000L / span;
+            long rubato = (long)expression * HouseStyle.RubatoPerMilleAtExpression100 * gain[winner] / 100L / 1000L;
+            rubato = rubato * response / 1000L;
+            long delta = 0;
+            if (u >= 800) delta = rubato * (u - 800) / 200L;
+            else if (u >= 150 && u < 550)
+            {
+                long hump = u < 350 ? u - 150 : 550 - u;
+                delta = -rubato * hump / 200L;
+            }
+            long stretch = 1000 + delta;
+            // A tick still moves forward. Stretch below 1 would run musical time backwards.
+            if (stretch < 1) stretch = 1;
+            if (stretch > int.MaxValue) stretch = int.MaxValue;
+            return stretch;
+        }
+
+        private static bool TryChordRoll(int expression, int sampleRate, int response, out long roll)
+        {
+            roll = 0;
+            if (expression == 0 || sampleRate <= 0 || response <= 0) return true;
+            // Divide through a wide product so a large expression does not wrap before the division.
+            System.Numerics.BigInteger value = (System.Numerics.BigInteger)expression * sampleRate;
+            value *= HouseStyle.ChordRollMsAtExpression100;
+            value /= 100;
+            value /= 1000;
+            value *= response;
+            value /= 1000;
+            if (value < 0 || value > long.MaxValue) return false;
+            roll = (long)value;
+            return true;
+        }
+    }
+}

@@ -1,0 +1,427 @@
+using Mondocanto;
+
+namespace Mondocanto.Tests;
+
+public class PitchTests
+{
+    [TestCase("C4", 60)]
+    [TestCase("A4", 69)]
+    [TestCase("F#3", 54)]
+    [TestCase("Bb2", 46)]
+    [TestCase("C-1", 0)]
+    public void Names_RoundTrip(string name, int midi)
+    {
+        Assert.That(Pitch.TryParse(name, out int parsed), Is.True);
+        Assert.That(parsed, Is.EqualTo(midi));
+        Assert.That(Pitch.TryParse(Pitch.Name(midi), out int again), Is.True);
+        Assert.That(again, Is.EqualTo(midi));
+    }
+
+    [Test]
+    public void Rejects_Pitches_Outside_Midi()
+    {
+        Assert.That(Pitch.TryParse("C10", out _), Is.False);
+        Assert.That(Pitch.TryParse("H4", out _), Is.False);
+    }
+}
+
+public class PerformerTests
+{
+    [Test]
+    public void ExpressionZero_IsMetronomic_And_BlockChords()
+    {
+        Realization a = Play(Meter(), Plan(0, seed: 1));
+        Realization b = Play(Meter(), Plan(0, seed: 99));
+        Assert.That(a.Notes.Length, Is.EqualTo(3));
+        Assert.That(Starts(a, 60), Is.EqualTo(Starts(b, 60)));
+        // 60 bpm, so one quarter (4 ticks) is one second, which is `rate` samples.
+        Assert.That(Starts(a, 64) - Starts(a, 60), Is.EqualTo(1000));
+        Assert.That(Starts(a, 67), Is.EqualTo(Starts(a, 60)));
+    }
+
+    [Test]
+    public void ChordRoll_Scales_With_Expression_And_Rises_With_Pitch()
+    {
+        Realization full = Play(Meter(), Plan(100, rate: 10000));
+        Realization more = Play(Meter(), Plan(200, rate: 10000));
+        long low = Starts(full, 60);
+        long high = Starts(full, 67);
+        Assert.That(high - low, Is.EqualTo(400));
+        Assert.That(Starts(more, 67) - Starts(more, 60), Is.EqualTo(800));
+    }
+
+    [Test]
+    public void Seeds_Change_The_Phrase_But_Not_The_Pitches()
+    {
+        var score = Meter();
+        score.Phrases = new[] { new PhraseMark { Start = 0, End = 16, DynamicFromPerMille = 1000, DynamicToPerMille = 1000 } };
+        Realization one = Play(score, Plan(100, seed: 1, rate: 8000));
+        Realization two = Play(score, Plan(100, seed: 2, rate: 8000));
+        Assert.That(Pitches(one), Is.EqualTo(Pitches(two)));
+        Assert.That(Starts(one, 64), Is.Not.EqualTo(Starts(two, 64)));
+    }
+
+    [Test]
+    public void Phrase_Dynamics_And_Accent_Scale_Velocity()
+    {
+        var score = Meter();
+        score.Phrases = new[] { new PhraseMark { Start = 0, End = 100, DynamicFromPerMille = 1000, DynamicToPerMille = 2000 } };
+        score.Notes[0].Articulation = Articulation.Accent;
+        score.Notes[0].Velocity = 80;
+        Realization made = Play(score, Plan(0));
+        RealizedNote first = Note(made, 60);
+        Assert.That(first.Velocity, Is.EqualTo(92));
+    }
+
+    [Test]
+    public void Intensity_Brings_Voices_In()
+    {
+        Score prelude = Repertoire.LanternPrelude();
+        int calm = Play(prelude, Plan(0, level: 0, rate: 8000)).Notes.Length;
+        int climax = Play(prelude, Plan(0, level: 3, rate: 8000)).Notes.Length;
+        Assert.That(calm, Is.GreaterThan(0));
+        Assert.That(climax, Is.GreaterThan(calm));
+        Assert.That(Play(prelude, Plan(0, level: 0, rate: 8000)).Notes.Any(n => n.Pitch == 86), Is.False);
+        Assert.That(Play(prelude, Plan(0, level: 3, rate: 8000)).Notes.Any(n => n.Pitch == 86), Is.True);
+        Assert.That(calm, Is.EqualTo(prelude.Notes.Count(n => prelude.Voices[n.Voice].EnterAtLevel <= 0)));
+        Assert.That(climax, Is.EqualTo(prelude.Notes.Length));
+    }
+
+    [Test]
+    public void A_Long_Score_Keeps_Every_Note()
+    {
+        var notes = new ScoreNote[1000];
+        for (int i = 0; i < notes.Length; i++)
+            notes[i] = new ScoreNote { Voice = 0, Pitch = 60, Start = i * 2L, Duration = 1, Velocity = 70 };
+        var score = new Score
+        {
+            Id = "long",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 120,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+            Notes = notes,
+        };
+        Assert.That(Play(score, Plan(0, rate: 8000)).Notes.Length, Is.EqualTo(1000));
+    }
+
+    [Test]
+    public void Bad_Content_Is_A_Diagnostic()
+    {
+        var issues = new List<string>();
+        Realization made = Performer.Realize(new Score
+        {
+            Id = "bad",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            Voices = new[] { new Voice { Id = "p" } },
+            Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 0, Velocity = 80 } },
+        }, Plan(0), issues);
+        Assert.That(issues, Is.Not.Empty);
+        Assert.That(made.Notes, Is.Empty);
+
+        issues.Clear();
+        made = Performer.Realize(new Score
+        {
+            Id = "overflow-note",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[] { new Voice { Id = "p" } },
+            Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = long.MaxValue, Duration = 1, Velocity = 80 } },
+        }, Plan(0), issues);
+        Assert.That(issues, Is.Not.Empty);
+        Assert.That(made.Notes, Is.Empty);
+
+        issues.Clear();
+        made = Performer.Realize(new Score
+        {
+            Id = "overflow-tempo",
+            Divisions = int.MaxValue,
+            BeatsPerBar = 4,
+            TempoBpm = int.MaxValue,
+            LengthTicks = 1,
+            Voices = new[] { new Voice { Id = "p" } },
+            Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 } },
+        }, Plan(0), issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("music.tempo"));
+        Assert.That(made.Notes, Is.Empty);
+    }
+
+    private static Score Meter()
+    {
+        return new Score
+        {
+            Id = "meter",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 16,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 67, Start = 0, Duration = 4, Velocity = 70 },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 4, Duration = 4, Velocity = 80 },
+            },
+        };
+    }
+
+    private static PerformancePlan Plan(int expression, int level = 0, int rate = 1000, int seed = 1)
+        => new PerformancePlan(seed, level, expression, rate);
+
+    private static Realization Play(Score score, PerformancePlan plan)
+    {
+        var issues = new List<string>();
+        Realization made = Performer.Realize(score, plan, issues);
+        Assert.That(issues, Is.Empty, string.Join("; ", issues));
+        return made;
+    }
+
+    private static long Starts(Realization made, int pitch)
+    {
+        foreach (RealizedNote note in made.Notes)
+            if (note.Pitch == pitch) return note.StartSample;
+        Assert.Fail("missing pitch " + pitch);
+        return -1;
+    }
+
+    private static RealizedNote Note(Realization made, int pitch)
+    {
+        foreach (RealizedNote note in made.Notes)
+            if (note.Pitch == pitch) return note;
+        Assert.Fail("missing pitch " + pitch);
+        return default;
+    }
+
+    private static int[] Pitches(Realization made)
+    {
+        var pitches = new int[made.Notes.Length];
+        for (int i = 0; i < pitches.Length; i++) pitches[i] = made.Notes[i].Pitch;
+        Array.Sort(pitches);
+        return pitches;
+    }
+}
+
+public class ConductorTests
+{
+    [Test]
+    public void Skip_And_Remove_Walk_The_Rotation()
+    {
+        var rotation = new Rotation();
+        rotation.Add(Piece("a"));
+        rotation.Add(Piece("b"));
+        rotation.Add(Piece("c"));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1000));
+        Assert.That(conductor.CurrentId, Is.EqualTo("a"));
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo("b"));
+        Assert.That(conductor.Remove("b"), Is.EqualTo(1));
+        Assert.That(conductor.CurrentId, Is.EqualTo("c"));
+        conductor.Remove("a");
+        Assert.That(conductor.CurrentId, Is.EqualTo("c"));
+        conductor.Remove("c");
+        Assert.That(conductor.CurrentId, Is.Null);
+        conductor.Mix(new float[64], 1, 1f);
+        Assert.That(conductor.Scheduled(), Is.Empty);
+    }
+
+    [Test]
+    public void Intensity_Enters_On_The_Next_Bar()
+    {
+        var rotation = new Rotation();
+        rotation.Add(new Score
+        {
+            Id = "bars",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 8,
+            Voices = new[]
+            {
+                new Voice { Id = "low", Timbre = Timbre.Piano, EnterAtLevel = 0 },
+                new Voice { Id = "high", Timbre = Timbre.Bell, EnterAtLevel = 1 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 4, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 72, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 72, Start = 4, Duration = 1, Velocity = 80 },
+            },
+        });
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1000));
+        Assert.That(Has(conductor, 72), Is.False);
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(1);
+        conductor.Mix(new float[3900], 1, 1f);
+        Assert.That(conductor.Position, Is.EqualTo(4000));
+        Assert.That(Has(conductor, 72), Is.False);
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(Has(conductor, 72), Is.True);
+        foreach (ScheduledNote note in conductor.Scheduled())
+            if (note.Pitch == 72) Assert.That(note.StartSample, Is.EqualTo(4000));
+    }
+
+    [Test]
+    public void Removing_The_Current_Piece_Keeps_A_Pending_Intensity()
+    {
+        var rotation = new Rotation();
+        rotation.Add(new Score
+        {
+            Id = "now",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 8,
+            Voices = new[] { new Voice { Id = "low", Timbre = Timbre.Piano, EnterAtLevel = 0 } },
+            Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 } },
+        });
+        rotation.Add(new Score
+        {
+            Id = "next",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[]
+            {
+                new Voice { Id = "low", Timbre = Timbre.Piano, EnterAtLevel = 0 },
+                new Voice { Id = "high", Timbre = Timbre.Bell, EnterAtLevel = 1 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 84, Start = 0, Duration = 1, Velocity = 80 },
+            },
+        });
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1000));
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(1);
+        Assert.That(conductor.Remove("now"), Is.EqualTo(1));
+        Assert.That(conductor.CurrentId, Is.EqualTo("next"));
+        Assert.That(Has(conductor, 84), Is.True);
+    }
+
+    [Test]
+    public void An_Empty_Piece_Yields_To_The_Next_One()
+    {
+        var rotation = new Rotation();
+        rotation.Add(new Score
+        {
+            Id = "rest",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 120,
+            LengthTicks = 1,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+        });
+        rotation.Add(Piece("heard"));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1));
+        conductor.Mix(new float[4], 1, 1f);
+        Assert.That(conductor.CurrentId, Is.EqualTo("heard"));
+        Assert.That(Has(conductor, 60), Is.True);
+    }
+
+    [Test]
+    public void A_Rolled_Note_Is_Not_Duplicated_When_Intensity_Changes()
+    {
+        var rotation = new Rotation();
+        rotation.Add(new Score
+        {
+            Id = "roll",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 8,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano, EnterAtLevel = 0 } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 3, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 3, Duration = 1, Velocity = 80 },
+            },
+        });
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 20, 10000, 1000));
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(0);
+        conductor.Mix(new float[4000], 1, 1f);
+        Assert.That(Count(conductor, 64), Is.EqualTo(1));
+    }
+
+    private static Score Piece(string id) => new Score
+    {
+        Id = id,
+        Divisions = 1,
+        BeatsPerBar = 4,
+        TempoBpm = 60,
+        LengthTicks = 4,
+        Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+        Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 } },
+    };
+
+    private static bool Has(Conductor conductor, int pitch)
+    {
+        return Count(conductor, pitch) > 0;
+    }
+
+    private static int Count(Conductor conductor, int pitch)
+    {
+        int count = 0;
+        foreach (ScheduledNote note in conductor.Scheduled())
+            if (note.Pitch == pitch) count++;
+        return count;
+    }
+}
+
+public class SynthTests
+{
+    [Test]
+    public void A_Note_Is_Audible_Deterministic_And_In_Range()
+    {
+        float[] first = Render();
+        float[] second = Render();
+        Assert.That(second, Is.EqualTo(first));
+        float peak = 0;
+        foreach (float sample in first)
+        {
+            Assert.That(sample, Is.InRange(-1f, 1f));
+            peak = Math.Max(peak, Math.Abs(sample));
+        }
+        Assert.That(peak, Is.GreaterThan(0.01f));
+    }
+
+    [Test]
+    public void Wav_Refuses_To_Overwrite()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "mondocanto-" + Guid.NewGuid().ToString("N") + ".wav");
+        var conductor = Repertoire.Start(1, 3, 0, 8000);
+        WavFile.Write(path, 8000, conductor, 800);
+        byte[] bytes = File.ReadAllBytes(path);
+        Assert.That(bytes.Length, Is.EqualTo(44 + 1600));
+        Assert.That(bytes[0], Is.EqualTo((byte)'R'));
+        Assert.That(bytes[8], Is.EqualTo((byte)'W'));
+        var again = Repertoire.Start(1, 3, 0, 8000);
+        Assert.Throws<IOException>(() => WavFile.Write(path, 8000, again, 100));
+        Assert.That(new FileInfo(path).Length, Is.EqualTo(bytes.Length));
+        File.Delete(path);
+    }
+
+    [Test]
+    public void Wav_Refuses_A_Length_That_Does_Not_Fit()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "mondocanto-huge-" + Guid.NewGuid().ToString("N") + ".wav");
+        var conductor = Repertoire.Start(1, 0, 0, 8000);
+        Assert.Throws<IOException>(() => WavFile.Write(path, 8000, conductor, long.MaxValue));
+        Assert.That(File.Exists(path), Is.False);
+    }
+
+    private static float[] Render()
+    {
+        var dst = new float[800];
+        Synth.Add(Timbre.Piano, 69, 100, 0, 800, 8000, 0, 800, dst, 0);
+        for (int i = 0; i < dst.Length; i++) dst[i] = (float)Math.Tanh(dst[i]);
+        return dst;
+    }
+}
