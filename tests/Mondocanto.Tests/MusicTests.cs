@@ -485,6 +485,57 @@ public class ConductorTests
         Assert.Throws<ArgumentOutOfRangeException>(() => conductor.Mix(new float[4], 1, float.NaN));
     }
 
+    [Test]
+    public void A_Short_Buffer_Still_Plays_A_Note_Inside_A_Chord_Roll()
+    {
+        // 480 ticks per quarter at 120 bpm is 50 samples per tick. Expression 100 rolls a chord
+        // across 1920 samples, so a note ten ticks later starts while the top of the chord is
+        // still waiting. The conductor keeps notes in written order.
+        var score = new Score
+        {
+            Id = "during-roll",
+            Divisions = 480,
+            BeatsPerBar = 4,
+            TempoBpm = 120,
+            LengthTicks = 960,
+            Voices = new[]
+            {
+                new Voice { Id = "chord", Timbre = Timbre.Piano, EnterAtLevel = 0 },
+                new Voice { Id = "later", Timbre = Timbre.Piano, EnterAtLevel = 0 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 480, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 0, Duration = 480, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 67, Start = 0, Duration = 480, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 72, Start = 10, Duration = 480, Velocity = 100 },
+            },
+        };
+        float[] whole = Render(score, 4000, 4000);
+        float[] chunked = Render(score, 4000, 100);
+        Assert.That(chunked, Is.EqualTo(whole));
+    }
+
+    private static float[] Render(Score score, int frames, int chunk)
+    {
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 48000));
+        var mixed = new float[frames];
+        if (chunk >= frames)
+        {
+            conductor.Mix(mixed, 1, 1f);
+            return mixed;
+        }
+        var buffer = new float[chunk];
+        for (int at = 0; at < frames; at += chunk)
+        {
+            conductor.Mix(buffer, 1, 1f);
+            Array.Copy(buffer, 0, mixed, at, chunk);
+        }
+        return mixed;
+    }
+
     private static Score Piece(string id) => new Score
     {
         Id = id,

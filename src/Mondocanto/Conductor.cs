@@ -398,8 +398,9 @@ namespace Mondocanto
             for (int i = 0; i < _notes.Length; i++)
             {
                 ScheduledNote note = _notes[i];
-                if (note.StartSample >= to) break;
-                if (note.EndSample <= cursor) continue;
+                // Written order is not start-sample order: a rolled chord tone can be
+                // scheduled after a note on a later tick. Skip this note and keep going.
+                if (note.StartSample >= to || note.EndSample <= cursor) continue;
                 Synth.Add(note.Timbre, note.Pitch, note.Velocity, note.StartSample, note.EndSample,
                     _plan.SampleRate, cursor, chunk, _mono, offset);
             }
