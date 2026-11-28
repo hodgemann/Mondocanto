@@ -11,6 +11,8 @@ reproduced in [LICENSE](LICENSE). That license is permissive: you may use Mondoc
 commercial product, including a game offered for sale, provided you keep the license and
 the copyright notice with the copy you ship.
 
+Copyright 2026 🪿 MAXIMUM GOOSE LABORATORY. See [NOTICE](NOTICE).
+
 ## What a performance is
 
 A score is integer musical time: ticks per quarter, notes with a MIDI pitch and velocity,

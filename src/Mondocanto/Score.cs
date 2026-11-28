@@ -1,3 +1,6 @@
+// Copyright 2026 🪿 MAXIMUM GOOSE LABORATORY
+// SPDX-License-Identifier: Apache-2.0
+
 using System;
 
 namespace Mondocanto
