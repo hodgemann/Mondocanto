@@ -2,8 +2,6 @@
 
 One performer for a written score. Version 0.1.0.
 
-This repository is private. It is not published.
-
 ## Licence
 
 Mondocanto is licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0),
