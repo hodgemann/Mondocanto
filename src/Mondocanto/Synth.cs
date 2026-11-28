@@ -6,8 +6,8 @@ using System;
 namespace Mondocanto
 {
     /// <summary>
-    /// Additive voices for the four house timbres. Each note's phase starts at zero, so a performance
-    /// renders to the same samples every time. This is a preliminary instrument, not a sampled orchestra.
+    /// Additive voices for the four timbres. Each note's phase starts at zero, so a performance
+    /// renders to the same samples every time.
     /// </summary>
     public static class Synth
     {

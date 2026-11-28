@@ -4,14 +4,13 @@
 namespace Mondocanto
 {
     /// <summary>
-    /// The house performer's reading of a score. These numbers describe that reading.
-    /// They are not limits on score length, voice count, tempo or expression.
+    /// The performer's reading of a score. These numbers describe that reading.
     /// Expression 0 plays the page in time. Expression 100 is this reading at full size.
     /// Larger expression values scale the same gestures further.
     /// </summary>
     public static class HouseStyle
     {
-        /// <summary>Playback rate used when a caller does not choose one. 48 kHz is the rate, not a maximum.</summary>
+        /// <summary>Playback rate used when a caller does not choose one.</summary>
         public const int DefaultSampleRate = 48000;
 
         /// <summary>Upward rolled chord, in milliseconds, when <see cref="PerformancePlan.Expression"/> is 100.</summary>
@@ -31,7 +30,7 @@ namespace Mondocanto
 
         /// <summary>
         /// Per-voice mix gain before the bus volume. Several voices sum, then a tanh keeps the
-        /// sample in range. The tanh is the sample's headroom, not a limit on how many voices may play.
+        /// sample in range.
         /// </summary>
         public const float VoiceGain = 0.25f;
 

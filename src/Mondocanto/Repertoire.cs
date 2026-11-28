@@ -4,8 +4,7 @@
 namespace Mondocanto
 {
     /// <summary>
-    /// Original pieces for the house performer. Lantern Prelude is the calm-to-climax arrangement.
-    /// Lantern Cadence follows it. Neither piece is a quotation of an existing work.
+    /// Lantern Prelude and Lantern Cadence, the pieces that ship with Mondocanto.
     /// </summary>
     public static class Repertoire
     {

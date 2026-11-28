@@ -42,8 +42,8 @@ namespace Mondocanto
     }
 
     /// <summary>
-    /// A phrase mark. Dynamics are parts per thousand of the written velocity (1000 leaves the note as written).
-    /// There is no upper bound: 2000 is twice as loud as written.
+    /// A phrase mark. Dynamics are parts per thousand of the written velocity. 1000 leaves the note as written.
+    /// 2000 is twice as loud as written.
     /// </summary>
     public sealed class PhraseMark
     {
