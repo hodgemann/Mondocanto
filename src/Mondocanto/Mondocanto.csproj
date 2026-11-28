@@ -7,5 +7,6 @@
     <AssemblyName>Mondocanto</AssemblyName>
     <Description>One performer for a written score.</Description>
     <Authors>hodgemann</Authors>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
 </Project>

@@ -2,7 +2,14 @@
 
 One performer for a written score. Version 0.1.0.
 
-This repository is private. It has no public license yet, and it is not published.
+This repository is private. It is not published.
+
+## Licence
+
+Mondocanto is licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0),
+reproduced in [LICENSE](LICENSE). That license is permissive: you may use Mondocanto in a
+commercial product, including a game offered for sale, provided you keep the license and
+the copyright notice with the copy you ship.
 
 ## What a performance is
 
