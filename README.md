@@ -1,4 +1,4 @@
-# Mondocanto 0.6.0
+# Mondocanto 0.6.1
 
 One performer for a written score.
 
@@ -43,7 +43,15 @@ cannot reach, arrive late after a leap they cannot make in time, and leave their
 make a leap. A higher expression scales the same reading further; there is no upper cap.
 
 Intensity chooses which voices play. Each voice names the level at which it enters. Higher
-intensity also plays closer to the page.
+intensity also plays closer to the page. The conductor changes intensity at the next bar line:
+a note already sounding keeps its attack, and a note written before the bar that has not sounded
+yet follows the new reading. If the new reading wanted it before the bar, it sounds on the bar
+line, so a hand never plays its notes out of written order across the change.
+
+The only bound on a score's length is the array that holds its tempo map: one element per tick
+plus one, at most 0x7FFFFFC7 (2,147,483,591) elements, the .NET 6+ array limit. A longer score
+reports `music.length`. A piece whose sample times would not fit in 64 bits from the sample
+where the conductor starts or re-reads it reports `conductor.time` and is not played.
 
 The same seed, score, expression, intensity, sample rate and gesture set produce the same
 samples. A different seed changes how deeply each phrase breathes and how widely each phrase

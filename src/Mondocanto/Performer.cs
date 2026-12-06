@@ -88,6 +88,13 @@ namespace Mondocanto
     /// </summary>
     public static class Performer
     {
+        /// <summary>
+        /// The most elements one array holds: Array.MaxLength on 64-bit .NET 6 and later, for every
+        /// element type (Array.MaxLength itself is not in netstandard2.1). The tick and bar maps
+        /// each hold one element past their last index, so the last index is one less.
+        /// </summary>
+        internal const int MaxArrayLength = 0x7FFFFFC7;
+
         private struct Work
         {
             public int Index;
@@ -198,11 +205,12 @@ namespace Mondocanto
             else if (end > 0) nominal = end;
             else if (score.Divisions > 0 && score.BeatsPerBar > 0) nominal = (long)score.Divisions * score.BeatsPerBar;
             if (nominal < 0) issues.Add("music.score: length overflowed");
-            // The tempo map and bar map are int-indexed arrays: past this a length does not fit
-            // in one array. How much memory that array takes is the caller's choice of length.
-            if (nominal > int.MaxValue - 1) issues.Add("music.length: the tick count does not fit in one array");
+            // The tempo map and bar map are arrays of one more element than their last index: past
+            // this a length does not fit in one array. How much memory that array takes is the
+            // caller's choice of length.
+            if (nominal > MaxArrayLength - 1) issues.Add("music.length: the tick count does not fit in one array");
             long barTicks = score.Divisions > 0 && score.BeatsPerBar > 0 ? (long)score.Divisions * score.BeatsPerBar : 0;
-            if (barTicks > 0 && nominal / barTicks > int.MaxValue - 1)
+            if (barTicks > 0 && nominal / barTicks > MaxArrayLength - 1)
                 issues.Add("music.length: the bar count does not fit in one array");
             return issues.Count == before;
         }
@@ -300,7 +308,7 @@ namespace Mondocanto
                 long end = work[i].Start + work[i].Duration;
                 if (end > maxTick) maxTick = end;
             }
-            if (maxTick > int.MaxValue - 1)
+            if (maxTick > MaxArrayLength - 1)
             {
                 issues.Add("music.length: the tick count does not fit in one array");
                 return new Realization();
@@ -318,10 +326,8 @@ namespace Mondocanto
             for (int i = 0; i < phraseOrder.Length; i++)
                 rollGain[phraseOrder[i]] = HouseStyle.RollGainMin + rollRng.NextInt(HouseStyle.RollGainSpan);
 
-            int ticks = (int)maxTick;
-            long[] tickSample = new long[ticks + 1];
-            long samples = 0;
-            long remainder = 0;
+            // The denominator is checked before the tick map is allocated, so a tempo that cannot
+            // be read never costs a length-sized array.
             long denom;
             try { denom = checked((long)score.TempoBpm * score.Divisions * 1000L); }
             catch (OverflowException)
@@ -334,6 +340,10 @@ namespace Mondocanto
                 issues.Add("music.tempo: the tempo map does not fit in 64-bit sample time");
                 return new Realization();
             }
+            int ticks = (int)maxTick;
+            long[] tickSample = new long[ticks + 1];
+            long samples = 0;
+            long remainder = 0;
             try
             {
                 for (int tick = 0; tick < ticks; tick++)

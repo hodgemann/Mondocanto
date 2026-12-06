@@ -97,6 +97,13 @@ namespace Mondocanto
         private int _pendingBar = -1;
         private int _pendingLevel;
         private float[] _mono = Array.Empty<float>();
+        // The playback state as it stood before the last bar-line re-reading, and that bar's sample.
+        private long _joinedAt = -1;
+        private ScheduledNote[] _notesBeforeJoin = Array.Empty<ScheduledNote>();
+        private long[] _barsBeforeJoin = Array.Empty<long>();
+        private long _endBeforeJoin;
+        private string[] _issuesBeforeJoin = Array.Empty<string>();
+        private int _levelBeforeJoin;
 
         public PerformancePlan Plan
         {
@@ -254,6 +261,7 @@ namespace Mondocanto
                 _pendingBar = -1;
             }
             _origin = _cursor;
+            _joinedAt = -1;
             _issues.Clear();
             Score? score = _rotation.Current;
             if (score == null)
@@ -267,6 +275,15 @@ namespace Mondocanto
             Realization made = Performer.Realize(score, _plan, _issues);
             if (_issues.Count > 0 || made.LengthSamples <= 0)
             {
+                _notes = Array.Empty<ScheduledNote>();
+                _bars = Array.Empty<long>();
+                _end = _origin;
+                _pendingBar = -1;
+                return;
+            }
+            if (!Fits(made, _origin))
+            {
+                _issues.Add(TimeIssue(score, _origin));
                 _notes = Array.Empty<ScheduledNote>();
                 _bars = Array.Empty<long>();
                 _end = _origin;
@@ -309,6 +326,35 @@ namespace Mondocanto
             _pendingBar = -1;
             if (barIndex < 0 || barIndex >= _bars.Length) return;
             long barAt = _bars[barIndex];
+            if (_joinedAt == barAt && _cursor == barAt)
+            {
+                // A second change on the same bar, before a sample of it has sounded, starts from
+                // the state the first change found: changes at one bar act as one change to the
+                // last level, and a change back to the first level leaves everything as it was.
+                _notes = _notesBeforeJoin;
+                _bars = _barsBeforeJoin;
+                _end = _endBeforeJoin;
+                _issues.Clear();
+                _issues.AddRange(_issuesBeforeJoin);
+                if (level == _levelBeforeJoin)
+                {
+                    _plan.IntensityLevel = level;
+                    _joinedAt = -1;
+                    return;
+                }
+                barIndex = BarIndexAt(barAt);
+                if (barIndex < 0) return;
+            }
+            else
+            {
+                _joinedAt = barAt;
+                _notesBeforeJoin = _notes;
+                _barsBeforeJoin = _bars;
+                _endBeforeJoin = _end;
+                _issuesBeforeJoin = _issues.ToArray();
+                _levelBeforeJoin = _plan.IntensityLevel;
+            }
+            ScheduledNote[] before = _notes;
             _plan.IntensityLevel = level;
             Score? score = _rotation.Current;
             if (score == null) return;
@@ -316,13 +362,21 @@ namespace Mondocanto
             long barTick = barTicks > 0 ? barIndex * barTicks : 0;
             var fresh = new List<string>();
             Realization made = Performer.Realize(score, _plan, fresh);
+            bool failed = fresh.Count > 0 || made.BarSamples.Length <= barIndex;
+            // Both are sample times at or after zero, so the difference fits.
+            long shift = failed ? 0 : barAt - made.BarSamples[barIndex];
+            if (!failed && !Fits(made, shift))
+            {
+                fresh.Add(TimeIssue(score, barAt));
+                failed = true;
+            }
             _issues.Clear();
             _issues.AddRange(fresh);
-            if (fresh.Count > 0 || made.BarSamples.Length <= barIndex)
+            if (failed)
             {
                 var held = new List<ScheduledNote>();
-                for (int i = 0; i < _notes.Length; i++)
-                    if (_notes[i].StartSample < barAt && _notes[i].EndSample > barAt) held.Add(_notes[i]);
+                for (int i = 0; i < before.Length; i++)
+                    if (before[i].StartSample < barAt && before[i].EndSample >= barAt) held.Add(before[i]);
                 _notes = held.ToArray();
                 long heldEnd = barAt;
                 for (int i = 0; i < _notes.Length; i++)
@@ -330,57 +384,7 @@ namespace Mondocanto
                 _end = heldEnd;
                 return;
             }
-            long shift = barAt - made.BarSamples[barIndex];
-            var kept = new List<ScheduledNote>();
-            for (int i = 0; i < _notes.Length; i++)
-            {
-                ScheduledNote old = _notes[i];
-                if (old.Tick >= barTick) continue;
-                if (old.StartSample < barAt)
-                {
-                    if (old.EndSample > barAt)
-                    {
-                        // A note already sounding keeps its attack, but its end follows the new
-                        // reading: a damped pedal note must meet its restrike on the new tempo map.
-                        ScheduledNote joined = old;
-                        for (int n = 0; n < made.Notes.Length; n++)
-                        {
-                            if (made.Notes[n].Index != old.Index) continue;
-                            long newEnd = made.Notes[n].EndSample + shift;
-                            long newDecay = made.Notes[n].DecayEndSample + shift;
-                            // An end exactly on the bar is "stop now", not a retroactive cut.
-                            if (newEnd >= barAt) joined.EndSample = newEnd;
-                            if (newDecay >= barAt) joined.DecayEndSample = newDecay;
-                            break;
-                        }
-                        kept.Add(joined);
-                    }
-                    continue;
-                }
-                // Written before the bar, but the old roll has not sounded it yet.
-                RealizedNote replay = default;
-                bool found = false;
-                for (int n = 0; n < made.Notes.Length; n++)
-                    if (made.Notes[n].Index == old.Index) { replay = made.Notes[n]; found = true; break; }
-                if (found)
-                {
-                    long replayStart = replay.StartSample + shift;
-                    if (replayStart >= barAt && replay.EndSample + shift > replayStart)
-                    {
-                        kept.Add(FromRealization(replay, shift));
-                        continue;
-                    }
-                }
-                if (old.EndSample > barAt) kept.Add(old);
-            }
-            for (int i = 0; i < made.Notes.Length; i++)
-            {
-                RealizedNote note = made.Notes[i];
-                if (note.Tick < barTick) continue;
-                long start = note.StartSample + shift;
-                if (start < barAt || note.EndSample + shift <= start) continue;
-                kept.Add(FromRealization(note, shift));
-            }
+            List<ScheduledNote> kept = Join(before, made, shift, barAt, barTick);
             kept.Sort(delegate (ScheduledNote a, ScheduledNote b)
             {
                 int cmp = a.StartSample.CompareTo(b.StartSample);
@@ -400,6 +404,106 @@ namespace Mondocanto
             for (int i = 0; i < _notes.Length; i++)
                 if (_notes[i].EndSample > endSample) endSample = _notes[i].EndSample;
             _end = endSample;
+        }
+
+        /// <summary>
+        /// The notes after a bar-line re-reading: notes already sounding keep their attack, notes
+        /// from the bar on follow the new reading. <paramref name="made"/> fits after
+        /// <paramref name="shift"/>.
+        /// </summary>
+        private static List<ScheduledNote> Join(ScheduledNote[] before, Realization made, long shift, long barAt, long barTick)
+        {
+            var kept = new List<ScheduledNote>();
+            var moved = new List<int>();
+            for (int i = 0; i < before.Length; i++)
+            {
+                ScheduledNote old = before[i];
+                if (old.Tick >= barTick) continue;
+                if (old.StartSample < barAt)
+                {
+                    // A note that sounded up to the bar is still held: when the new reading still
+                    // plays it, a restrike on the bar that the new reading drops must not cut it.
+                    // A note whose own voice leaves keeps the end it had, damped or not.
+                    if (old.EndSample >= barAt)
+                    {
+                        // A note already sounding keeps its attack, but its end follows the new
+                        // reading: a damped pedal note must meet its restrike on the new tempo map.
+                        ScheduledNote joined = old;
+                        for (int n = 0; n < made.Notes.Length; n++)
+                        {
+                            if (made.Notes[n].Index != old.Index) continue;
+                            long newEnd = made.Notes[n].EndSample + shift;
+                            long newDecay = AddRing(made.Notes[n].DecayEndSample, shift);
+                            // An end exactly on the bar is "stop now", not a retroactive cut.
+                            if (newEnd >= barAt) joined.EndSample = newEnd;
+                            if (newDecay >= barAt) joined.DecayEndSample = newDecay;
+                            break;
+                        }
+                        kept.Add(joined);
+                    }
+                    continue;
+                }
+                // Written before the bar, but the old reading has not sounded it yet.
+                RealizedNote replay = default;
+                bool found = false;
+                for (int n = 0; n < made.Notes.Length; n++)
+                    if (made.Notes[n].Index == old.Index) { replay = made.Notes[n]; found = true; break; }
+                if (found && replay.EndSample > replay.StartSample)
+                {
+                    long replayStart = replay.StartSample + shift;
+                    if (replayStart >= barAt)
+                    {
+                        kept.Add(FromRealization(replay, shift));
+                        continue;
+                    }
+                    // The new reading wanted it before the bar: it sounds at the bar line, the
+                    // soonest it still can, with the new reading's length. Keeping the old,
+                    // later attack would let a note written after it sound first. The move is less
+                    // than a bar, and its sounding end saturates like a ring tail: a restrike
+                    // below cuts it where the new reading has it.
+                    // Both are sample times at or after zero, so the difference fits.
+                    long moveBy = barAt - replay.StartSample;
+                    ScheduledNote atBar = FromRealization(replay, shift);
+                    atBar.StartSample = barAt;
+                    atBar.EndSample = AddRing(replay.EndSample, moveBy);
+                    atBar.DecayEndSample = AddRing(replay.DecayEndSample, moveBy);
+                    moved.Add(kept.Count);
+                    kept.Add(atBar);
+                    continue;
+                }
+                // Not in the new reading: its voice does not play at the new level, or the new
+                // reading leaves it no sound. It has not sounded, so it is dropped.
+            }
+            for (int i = 0; i < made.Notes.Length; i++)
+            {
+                RealizedNote note = made.Notes[i];
+                if (note.Tick < barTick) continue;
+                long start = note.StartSample + shift;
+                if (start < barAt || note.EndSample + shift <= start) continue;
+                kept.Add(FromRealization(note, shift));
+            }
+            // A note moved to the bar line is a new attack: a restrike of the same piano key damps
+            // the earlier note at the later attack, as the performer does, and the decay curve
+            // keeps its length.
+            for (int m = 0; m < moved.Count; m++)
+            {
+                int a = moved[m];
+                for (int i = 0; i < kept.Count; i++)
+                {
+                    if (i == a || kept[i].Timbre != Timbre.Piano || kept[a].Timbre != Timbre.Piano
+                        || kept[i].Pitch != kept[a].Pitch) continue;
+                    int early = kept[i].StartSample < kept[a].StartSample ? i : kept[a].StartSample < kept[i].StartSample ? a : -1;
+                    if (early < 0) continue;
+                    int late = early == i ? a : i;
+                    if (kept[late].StartSample < kept[early].EndSample)
+                    {
+                        ScheduledNote damped = kept[early];
+                        damped.EndSample = kept[late].StartSample;
+                        kept[early] = damped;
+                    }
+                }
+            }
+            return kept;
         }
 
         private int BarIndexAt(long cursor)
@@ -518,6 +622,46 @@ namespace Mondocanto
             }
         }
 
+        /// <summary>
+        /// True when every attack, sounding end, bar line and the length of a realization, moved
+        /// by <paramref name="shift"/> samples, fits in 64-bit sample time. Ring tails saturate instead.
+        /// </summary>
+        private static bool Fits(Realization made, long shift)
+        {
+            long sum;
+            if (!TryAdd(made.LengthSamples, shift, out sum)) return false;
+            for (int i = 0; i < made.BarSamples.Length; i++)
+                if (!TryAdd(made.BarSamples[i], shift, out sum)) return false;
+            for (int i = 0; i < made.Notes.Length; i++)
+            {
+                if (!TryAdd(made.Notes[i].StartSample, shift, out sum)) return false;
+                if (!TryAdd(made.Notes[i].EndSample, shift, out sum)) return false;
+            }
+            return true;
+        }
+
+        private static bool TryAdd(long value, long shift, out long sum)
+        {
+            sum = 0;
+            if (shift > 0 ? value > long.MaxValue - shift : value < long.MinValue - shift) return false;
+            sum = value + shift;
+            return true;
+        }
+
+        /// <summary>A ring tail moved by <paramref name="shift"/>, saturating at the ends of 64-bit time.</summary>
+        private static long AddRing(long value, long shift)
+        {
+            long sum;
+            if (TryAdd(value, shift, out sum)) return sum;
+            return shift > 0 ? long.MaxValue : long.MinValue;
+        }
+
+        private static string TimeIssue(Score score, long at)
+        {
+            return "conductor.time: " + (score.Id ?? "") + " does not fit in 64-bit sample time from sample "
+                + at.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
         private static ScheduledNote[] ToAbsolute(RealizedNote[] notes, long origin)
         {
             var scheduled = new ScheduledNote[notes.Length];
@@ -531,10 +675,10 @@ namespace Mondocanto
 
         private static ScheduledNote FromRealization(RealizedNote note, long shift)
         {
-            // A wrapped decay end would read as Synth's "use the sounding end" sentinel and
-            // silently drop the ring; keep it positive.
-            long decayEnd = note.DecayEndSample + shift;
-            if (decayEnd < 0) decayEnd = long.MaxValue;
+            // A ring tail past 64-bit time saturates: a wrapped decay end would read as Synth's
+            // "use the sounding end" sentinel and silently drop the ring. Attacks and sounding
+            // ends were checked by Fits.
+            long decayEnd = AddRing(note.DecayEndSample, shift);
             return new ScheduledNote
             {
                 Index = note.Index,

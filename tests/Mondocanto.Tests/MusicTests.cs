@@ -2759,3 +2759,346 @@ public class InstrumentTests
         Assert.That(notices.Single(), Is.EqualTo("music.horn: bar 5, tick 64, notes 48, 55: the horn 'horn' plays 13.334 s from note 48 to the release of note 55 without a rest of 150 ms; one breath lasts 12.000 s"));
     }
 }
+
+public class RobustnessTests
+{
+    private static Score Length(long lengthTicks) => new Score
+    {
+        Id = "length",
+        Divisions = 1,
+        BeatsPerBar = 4,
+        TempoBpm = 60,
+        LengthTicks = lengthTicks,
+        Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+        Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 } },
+    };
+
+    [Test]
+    public void Lengths_Past_The_Array_Limit_Are_Diagnostics()
+    {
+        // 0x7FFFFFC7 elements is the most one array holds; the tick map holds one past the last tick.
+        Assert.That(Performer.MaxArrayLength, Is.EqualTo(0x7FFFFFC7));
+        foreach (long length in new[] { int.MaxValue - 1L, Performer.MaxArrayLength, long.MaxValue })
+        {
+            var issues = new List<string>();
+            Realization made = Performer.Realize(Length(length), new PerformancePlan(1, 0, 0, 1000), issues);
+            Assert.That(string.Join("\n", issues), Does.Contain("music.length: the tick count does not fit in one array"), length.ToString());
+            Assert.That(made.Notes, Is.Empty);
+            Assert.That(Technique.Check(Length(length), new List<string>()), Is.False);
+        }
+
+        // The last length whose tick map fits is accepted; validation allocates nothing.
+        long nominal;
+        Assert.That(Performer.Validate(Length(Performer.MaxArrayLength - 1), new PerformancePlan(1, 0, 0, 1000), new List<string>(), out nominal), Is.True);
+        Assert.That(nominal, Is.EqualTo(Performer.MaxArrayLength - 1));
+
+        var derived = new List<string>();
+        Performer.Realize(new Score
+        {
+            Id = "derived",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            Voices = new[] { new Voice { Id = "p" } },
+            Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = long.MaxValue - 1, Duration = 1, Velocity = 80 } },
+        }, new PerformancePlan(1, 0, 0, 1000), derived);
+        Assert.That(string.Join("\n", derived), Does.Contain("music.length"));
+
+        // A pedal past a short written length raises the tick map to one past the limit.
+        Score pedaled = Length(4);
+        pedaled.Pedals = new[] { new PedalMark { Start = 0, End = Performer.MaxArrayLength } };
+        var pedal = new List<string>();
+        Realization rung = Performer.Realize(pedaled, new PerformancePlan(1, 0, 0, 1000), pedal);
+        Assert.That(string.Join("\n", pedal), Does.Contain("music.length: the tick count does not fit in one array"));
+        Assert.That(rung.Notes, Is.Empty);
+    }
+
+    /// <summary>
+    /// At the highest rate and expression a 200-tick legato note's agogic tail saturates the
+    /// realized end at long.MaxValue. A voice entering at <paramref name="enterAt"/> carries it.
+    /// </summary>
+    private static Score Endless(string id, int enterAt) => new Score
+    {
+        Id = id,
+        Divisions = 1,
+        BeatsPerBar = 1,
+        TempoBpm = 1,
+        LengthTicks = 201,
+        Voices = new[]
+        {
+            new Voice { Id = "s", Timbre = Timbre.Strings },
+            new Voice { Id = "long", Timbre = Timbre.Strings, EnterAtLevel = enterAt },
+        },
+        Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 },
+            new ScoreNote { Voice = 1, Pitch = 67, Start = 0, Duration = 200, Velocity = 80, Articulation = Articulation.Legato },
+        },
+    };
+
+    private static PerformancePlan Wide(int level = 0) => new PerformancePlan(1, level, int.MaxValue, int.MaxValue) { Gestures = HouseGestures.Agogic };
+
+    private static void AssertNoWrappedTime(Conductor conductor)
+    {
+        foreach (ScheduledNote note in conductor.Scheduled())
+        {
+            Assert.That(note.StartSample, Is.GreaterThanOrEqualTo(0));
+            Assert.That(note.EndSample, Is.GreaterThan(note.StartSample));
+            Assert.That(note.DecayEndSample, Is.GreaterThanOrEqualTo(note.EndSample));
+        }
+    }
+
+    [Test]
+    public void A_Piece_That_Ends_At_The_Last_Sample_Plays_From_Sample_Zero()
+    {
+        var issues = new List<string>();
+        Realization made = Performer.Realize(Endless("endless", 0), Wide(), issues);
+        Assert.That(issues, Is.Empty, string.Join("; ", issues));
+        Assert.That(made.LengthSamples, Is.EqualTo(long.MaxValue));
+
+        var rotation = new Rotation();
+        rotation.Add(Endless("endless", 0));
+        var conductor = new Conductor(rotation, Wide());
+        Assert.That(conductor.Issues(), Is.Empty);
+        Assert.That(conductor.Scheduled().Max(n => n.EndSample), Is.EqualTo(long.MaxValue));
+        AssertNoWrappedTime(conductor);
+    }
+
+    [Test]
+    public void A_Piece_Past_64_Bit_Time_Is_A_Diagnostic_And_The_Next_Piece_Plays()
+    {
+        var rotation = new Rotation();
+        rotation.Add(Piece("a"));
+        rotation.Add(Endless("endless", 0));
+        var conductor = new Conductor(rotation, Wide());
+        conductor.Mix(new float[1], 1, 1f);
+        // From sample 1 the saturated end would wrap to long.MinValue.
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo("endless"));
+        Assert.That(conductor.Issues(), Is.EqualTo(new[] { "conductor.time: endless does not fit in 64-bit sample time from sample 1" }));
+        Assert.That(conductor.Scheduled(), Is.Empty);
+
+        var buffer = new float[16];
+        Assert.DoesNotThrow(() => conductor.Mix(buffer, 1, 1f));
+        Assert.That(conductor.CurrentId, Is.EqualTo("a"));
+        Assert.That(conductor.Issues(), Is.Empty);
+        Assert.That(conductor.Scheduled(), Is.Not.Empty);
+        AssertNoWrappedTime(conductor);
+    }
+
+    [Test]
+    public void A_Rereading_Past_64_Bit_Time_Is_A_Diagnostic_At_The_Join()
+    {
+        var rotation = new Rotation();
+        rotation.Add(Endless("grows", 1));
+        var conductor = new Conductor(rotation, Wide());
+        conductor.Mix(new float[1], 1, 1f);
+        conductor.Skip();
+        // Level 0 fits from sample 1; the voice entering at level 1 does not.
+        Assert.That(conductor.Issues(), Is.Empty);
+        Assert.That(conductor.Scheduled(), Is.Not.Empty);
+        conductor.SetIntensity(1);
+        Assert.That(conductor.Issues(), Is.EqualTo(new[] { "conductor.time: grows does not fit in 64-bit sample time from sample 1" }));
+        AssertNoWrappedTime(conductor);
+        Assert.DoesNotThrow(() => conductor.Mix(new float[16], 1, 1f));
+        AssertNoWrappedTime(conductor);
+    }
+
+    private static Score Piece(string id) => new Score
+    {
+        Id = id,
+        Divisions = 1,
+        BeatsPerBar = 4,
+        TempoBpm = 60,
+        LengthTicks = 4,
+        Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+        Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 } },
+    };
+
+    /// <summary>
+    /// 300 bpm, 4 ticks a quarter, one beat a bar, 10 kHz: a bar is 2000 samples. The right hand
+    /// leaps 60 -> 95 -> 96 on ticks 2, 3, 4; at level 0 the leap delays 95 to sample 2051,
+    /// past the bar. <paramref name="held"/> adds a left-hand 95 sounding over the bar.
+    /// </summary>
+    private static Score Leap(bool held)
+    {
+        var notes = new List<ScoreNote>
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 2, Duration = 1, Velocity = 80 },
+            new ScoreNote { Voice = 0, Pitch = 95, Start = 3, Duration = 1, Velocity = 80 },
+            new ScoreNote { Voice = 0, Pitch = 96, Start = 4, Duration = 1, Velocity = 80 },
+        };
+        if (held) notes.Add(new ScoreNote { Voice = 1, Pitch = 95, Start = 1, Duration = 6, Velocity = 80 });
+        return new Score
+        {
+            Id = "leap",
+            Divisions = 4,
+            BeatsPerBar = 1,
+            TempoBpm = 300,
+            LengthTicks = 12,
+            Voices = new[]
+            {
+                new Voice { Id = "rh", Timbre = Timbre.Piano, Hand = PianoHand.Right },
+                new Voice { Id = "lh", Timbre = Timbre.Piano, Hand = PianoHand.Left },
+            },
+            Notes = notes.ToArray(),
+        };
+    }
+
+    private static ScheduledNote Note(Conductor conductor, int index) => conductor.Scheduled().Single(n => n.Index == index);
+
+    [Test]
+    public void An_Intensity_Change_Never_Sounds_A_Hand_Out_Of_Written_Order()
+    {
+        var rotation = new Rotation();
+        rotation.Add(Leap(false));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000));
+        Assert.That(Note(conductor, 1).StartSample, Is.EqualTo(2051), "the level 0 leap lands past the bar");
+        conductor.Mix(new float[2000], 1, 1f);
+        conductor.SetIntensity(1);
+
+        var issues = new List<string>();
+        RealizedNote wanted = Performer.Realize(Leap(false), new PerformancePlan(1, 1, 100, 10000), issues).Notes.Single(n => n.Index == 1);
+        Assert.That(wanted.StartSample, Is.LessThan(2000), "the level 1 reading wants it before the bar");
+        // The leap the old reading had not sounded yet sounds at the bar, the soonest it can,
+        // with the new reading's length, and no later than the note written after it.
+        ScheduledNote leap = Note(conductor, 1);
+        Assert.That(leap.StartSample, Is.EqualTo(2000));
+        Assert.That(leap.EndSample - leap.StartSample, Is.EqualTo(wanted.EndSample - wanted.StartSample));
+        Assert.That(leap.StartSample, Is.LessThanOrEqualTo(Note(conductor, 2).StartSample));
+        Assert.That(conductor.Issues(), Is.Empty);
+    }
+
+    [Test]
+    public void A_Note_Moved_To_The_Bar_Damps_The_Same_Key()
+    {
+        var rotation = new Rotation();
+        rotation.Add(Leap(true));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000));
+        conductor.Mix(new float[2000], 1, 1f);
+        conductor.SetIntensity(1);
+        ScheduledNote held = Note(conductor, 3);
+        ScheduledNote moved = Note(conductor, 1);
+        Assert.That(moved.StartSample, Is.EqualTo(2000));
+        // The restrike of key 95 at the bar damps the left hand's 95; its ring keeps its length.
+        Assert.That(held.EndSample, Is.EqualTo(moved.StartSample));
+        Assert.That(held.DecayEndSample, Is.GreaterThan(held.EndSample));
+    }
+
+    [Test]
+    public void Two_Changes_At_One_Bar_Act_As_One()
+    {
+        var rotation = new Rotation();
+        rotation.Add(Leap(true));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000));
+        ScheduledNote[] page = conductor.Scheduled();
+        conductor.Mix(new float[2000], 1, 1f);
+        conductor.SetIntensity(1);
+        Assert.That(Note(conductor, 3).EndSample, Is.EqualTo(2000), "level 1 restrikes key 95 on the bar");
+        conductor.SetIntensity(0);
+        // Back to level 0 before the bar sounded: the restrike at 2000 never played, so the held
+        // 95 rings to the level 0 restrike at 2051 again, and every note is where level 0 had it.
+        Assert.That(conductor.Scheduled(), Is.EqualTo(page));
+        Assert.That(conductor.Issues(), Is.Empty);
+    }
+
+    [Test]
+    public void A_Restrike_On_The_Bar_That_Leaves_Does_Not_Cut_The_Held_Key()
+    {
+        // 450 bpm, 4 ticks a bar, 1 kHz: the bar falls at sample 133. At level 1 the entering
+        // voice's chord on tick 3 rolls its upper key 72 onto the bar and damps the held 72 there.
+        var score = new Score
+        {
+            Id = "restrike-leaves",
+            Divisions = 4,
+            BeatsPerBar = 1,
+            TempoBpm = 450,
+            LengthTicks = 8,
+            Voices = new[]
+            {
+                new Voice { Id = "held", Timbre = Timbre.Piano },
+                new Voice { Id = "chord", Timbre = Timbre.Piano, EnterAtLevel = 1 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 72, Start = 0, Duration = 7, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 48, Start = 3, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 72, Start = 3, Duration = 1, Velocity = 80 },
+            },
+        };
+        var plan = new PerformancePlan(1, 1, 100, 1000) { Gestures = HouseGestures.Roll };
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, plan);
+        long bar = 133;
+        Assert.That(Note(conductor, 2).StartSample, Is.EqualTo(bar), "the rolled key lands on the bar");
+        Assert.That(Note(conductor, 0).EndSample, Is.EqualTo(bar), "and damps the held key there");
+        conductor.Mix(new float[bar], 1, 1f);
+        conductor.SetIntensity(0);
+        var issues = new List<string>();
+        RealizedNote page = Performer.Realize(score, new PerformancePlan(1, 0, 100, 1000) { Gestures = HouseGestures.Roll }, issues).Notes.Single(n => n.Index == 0);
+        // The chord leaves with level 1: its rolled 72 has not sounded and is dropped (its 48 already
+        // sounds and finishes), so the held key rings to its level 0 end.
+        Assert.That(conductor.Scheduled().Any(n => n.Index == 2), Is.False);
+        Assert.That(Note(conductor, 0).EndSample, Is.EqualTo(page.EndSample));
+        Assert.That(page.EndSample, Is.GreaterThan(bar));
+    }
+
+    [Test]
+    public void A_Voice_That_Leaves_At_The_Bar_Makes_No_New_Attack()
+    {
+        // Lead: at level 1 the priority-0 voice entering at level 1 waits behind the priority-3
+        // voice on tick 3 and attacks after the bar line at sample 2000.
+        var score = new Score
+        {
+            Id = "leaves",
+            Divisions = 4,
+            BeatsPerBar = 1,
+            TempoBpm = 300,
+            LengthTicks = 8,
+            Voices = new[]
+            {
+                new Voice { Id = "lead", Timbre = Timbre.Strings, Priority = 3 },
+                new Voice { Id = "under", Timbre = Timbre.Strings, Priority = 0, EnterAtLevel = 1 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 72, Start = 3, Duration = 2, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 60, Start = 3, Duration = 2, Velocity = 80 },
+            },
+        };
+        var plan = new PerformancePlan(1, 1, 100, 10000) { Gestures = HouseGestures.Lead };
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, plan);
+        Assert.That(Note(conductor, 1).StartSample, Is.GreaterThan(2000), "the lower rank waits past the bar");
+        conductor.Mix(new float[2000], 1, 1f);
+        conductor.SetIntensity(0);
+        Assert.That(conductor.Scheduled().Any(n => n.Voice == 1), Is.False);
+        Assert.That(conductor.Scheduled().Any(n => n.Voice == 0), Is.True);
+    }
+
+    [Test]
+    public void A_Join_Mixes_The_Same_In_Chunks()
+    {
+        float[] Render(int chunk)
+        {
+            var rotation = new Rotation();
+            rotation.Add(Leap(true));
+            var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000));
+            conductor.Mix(new float[2000], 1, 1f);
+            conductor.SetIntensity(1);
+            var all = new float[6000];
+            for (int at = 0; at < all.Length; at += chunk)
+            {
+                var part = new float[Math.Min(chunk, all.Length - at)];
+                conductor.Mix(part, 1, 1f);
+                Array.Copy(part, 0, all, at, part.Length);
+            }
+            return all;
+        }
+        float[] whole = Render(6000);
+        Assert.That(whole.Any(s => s != 0f), Is.True);
+        Assert.That(Render(37), Is.EqualTo(whole));
+    }
+}
