@@ -1,4 +1,4 @@
-# Mondocanto 0.6.2
+# Mondocanto 0.7.0
 
 One performer for a written score.
 
@@ -55,6 +55,24 @@ bar, at the instrument's own fade (piano and bell 15 ms, horn 80 ms, strings 100
 note), so it never clicks off. A piano key whose restrike leaves with the change is no longer
 damped: it rises back from where its damper had brought it over the same fade and rings to its
 own end. Expression 0 keeps the page's exact damper on the bar.
+
+### Hearing a join
+
+`--change BAR:LEVEL` changes the intensity on a bar, so a bar-line join can be heard. Repeat it
+for several changes:
+
+```bash
+dotnet run --project src/Mondocanto.Cli -- render --out join.wav --level 0 --expression 100 --change 5:3 --change 8:0
+```
+
+Bars count from 1 as played from the start of the render and run on across pieces: Lantern
+Prelude is bars 1–8, Lantern Cadence starts at bar 9, and the loop returns to the prelude at
+bar 11. A bar line on a piece's written end closes the piece and is not a bar. A change on a
+piece's first bar plays that piece at the new level from its start. Any other change lands on
+its bar line before a sample of the bar sounds. Several changes on one bar act in the order given,
+as one change to the last level. LEVEL is any integer, as for `--level`. Without `--seconds`, the
+file ends where the changed prelude ends. A change on a bar the render never begins prints a
+notice and the file is still written. A render without `--change` is the same file as before.
 
 The only bound on a score's length is the array that holds its tempo map: one element per tick
 plus one, at most 0x7FFFFFC7 (2,147,483,591) elements, the .NET 6+ array limit. A longer score

@@ -7,6 +7,9 @@
     <AssemblyName>Mondocanto.Cli</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Mondocanto.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../Mondocanto/Mondocanto.csproj" />
   </ItemGroup>
 </Project>

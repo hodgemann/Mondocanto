@@ -3494,3 +3494,217 @@ public class RobustnessTests
         Assert.That(back, Is.EqualTo(expected));
     }
 }
+
+public class BarCueTests
+{
+    private const int Rate = 8000;
+
+    private static Rotation Lantern()
+    {
+        var rotation = new Rotation();
+        rotation.Add(Repertoire.LanternPrelude());
+        rotation.Add(Repertoire.LanternCadence());
+        return rotation;
+    }
+
+    private static PerformancePlan Plan(int level, int expression = 100) => new PerformancePlan(1, level, expression, Rate);
+
+    private static float[] Play(Conductor conductor, long frames, int chunk)
+    {
+        var all = new float[frames];
+        long done = 0;
+        while (done < frames)
+        {
+            var part = new float[Math.Min(chunk, frames - done)];
+            conductor.Mix(part, 1, 1f);
+            Array.Copy(part, 0, all, done, part.Length);
+            done += part.Length;
+        }
+        return all;
+    }
+
+    private static long PreludeEnd(Conductor conductor)
+    {
+        conductor.HoldAtPieceEnd = true;
+        long before;
+        do
+        {
+            before = conductor.Position;
+            conductor.Mix(new float[4096], 1, 1f);
+        }
+        while (conductor.Position != before);
+        conductor.HoldAtPieceEnd = false;
+        return conductor.Position;
+    }
+
+    [Test]
+    public void A_Cue_On_Bar_One_Reads_The_Piece_At_That_Level()
+    {
+        var cued = new Conductor(Lantern(), Plan(0), new[] { (1L, 3) });
+        var plain = new Conductor(Lantern(), Plan(3));
+        Assert.That(cued.Scheduled(), Is.EqualTo(plain.Scheduled()));
+        Assert.That(Play(cued, Rate * 4, 4096), Is.EqualTo(Play(plain, Rate * 4, 4096)));
+    }
+
+    [Test]
+    public void A_Cue_Lands_On_Its_Bar_Line_Like_A_Change_Made_There()
+    {
+        var cued = new Conductor(Lantern(), Plan(0), new[] { (5L, 3) });
+        var byHand = new Conductor(Lantern(), Plan(0));
+        long bar5 = byHand.BarLines()[4];
+        float[] head = Play(byHand, bar5, 4096);
+        byHand.SetIntensity(3);
+        float[] tail = Play(byHand, Rate * 8, 4096);
+        float[] expected = head.Concat(tail).ToArray();
+        Assert.That(Play(cued, expected.Length, 4096), Is.EqualTo(expected));
+        Assert.That(cued.BarsBegun, Is.GreaterThanOrEqualTo(5));
+    }
+
+    [Test]
+    public void A_Later_Cue_Follows_Bars_Moved_By_An_Earlier_Join()
+    {
+        var cued = new Conductor(Lantern(), Plan(3), new[] { (3L, 0), (6L, 3) });
+        var byHand = new Conductor(Lantern(), Plan(3));
+        float[] a = Play(byHand, byHand.BarLines()[2], 4096);
+        byHand.SetIntensity(0);
+        long bar6 = byHand.BarLines()[5];
+        float[] b = Play(byHand, bar6 - byHand.Position, 4096);
+        byHand.SetIntensity(3);
+        float[] c = Play(byHand, Rate * 6, 4096);
+        float[] expected = a.Concat(b).Concat(c).ToArray();
+        Assert.That(Play(cued, expected.Length, 4096), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void Cued_Output_Does_Not_Depend_On_The_Buffer_Size()
+    {
+        var probe = new Conductor(Lantern(), Plan(0), new[] { (4L, 2) });
+        long bar4 = probe.BarLines()[3];
+        long frames = bar4 + Rate * 3;
+        float[] reference = Play(new Conductor(Lantern(), Plan(0), new[] { (4L, 2) }), frames, 4096);
+        Assert.That(Play(new Conductor(Lantern(), Plan(0), new[] { (4L, 2) }), frames, 997), Is.EqualTo(reference));
+        // A buffer that ends exactly on the cued bar line.
+        Assert.That(Play(new Conductor(Lantern(), Plan(0), new[] { (4L, 2) }), frames, (int)bar4), Is.EqualTo(reference));
+    }
+
+    [Test]
+    public void Bars_Count_Across_Pieces_And_A_First_Bar_Cue_Leaves_The_Outgoing_Piece_Alone()
+    {
+        var plain = new Conductor(Lantern(), Plan(3));
+        long end = PreludeEnd(plain);
+        Assert.That(plain.BarsBegun, Is.EqualTo(8));
+        Assert.That(plain.CurrentId, Is.EqualTo(Repertoire.LanternPrelude().Id));
+
+        var cued = new Conductor(Lantern(), Plan(3), new[] { (9L, 0) });
+        Assert.That(PreludeEnd(cued), Is.EqualTo(end));
+        cued.Mix(new float[1], 1, 1f);
+        Assert.That(cued.CurrentId, Is.EqualTo(Repertoire.LanternCadence().Id));
+        Assert.That(cued.BarsBegun, Is.EqualTo(9));
+        Assert.That(cued.Plan.IntensityLevel, Is.EqualTo(0));
+        var issues = new List<string>();
+        Realization cadence = Performer.Realize(Repertoire.LanternCadence(), Plan(0), issues);
+        Assert.That(issues, Is.Empty);
+        ScheduledNote[] scheduled = cued.Scheduled();
+        Assert.That(scheduled.Length, Is.EqualTo(cadence.Notes.Length));
+        for (int i = 0; i < scheduled.Length; i++)
+            Assert.That(scheduled[i].StartSample, Is.EqualTo(cadence.Notes[i].StartSample + end));
+
+        // The cadence has two bars; the loop then returns to the prelude's first bar as bar 11.
+        long cadenceEnd = PreludeEnd(cued);
+        Assert.That(cued.BarsBegun, Is.EqualTo(10));
+        Assert.That(cadenceEnd, Is.GreaterThan(end));
+        cued.Mix(new float[1], 1, 1f);
+        Assert.That(cued.BarsBegun, Is.EqualTo(11));
+    }
+
+    [Test]
+    public void A_Buffer_Spanning_Many_Bars_Still_Lands_A_Later_Cue()
+    {
+        var probe = new Conductor(Lantern(), Plan(0, 0));
+        long frames = PreludeEnd(probe);
+        float[] small = Play(new Conductor(Lantern(), Plan(0, 0), new[] { (5L, 3) }), frames, 4096);
+        var whole = new Conductor(Lantern(), Plan(0, 0), new[] { (5L, 3) });
+        float[] once = Play(whole, frames, (int)frames);
+        Assert.That(once, Is.EqualTo(small));
+        Assert.That(whole.Plan.IntensityLevel, Is.EqualTo(3));
+        Assert.That(whole.BarsBegun, Is.EqualTo(8));
+    }
+
+    [Test]
+    public void One_Buffer_Into_The_Next_Piece_Counts_Every_Bar()
+    {
+        long end = PreludeEnd(new Conductor(Lantern(), Plan(0), new[] { (5L, 3) }));
+        var conductor = new Conductor(Lantern(), Plan(0), new[] { (5L, 3) });
+        Play(conductor, end + 1, (int)(end + 1));
+        Assert.That(conductor.CurrentId, Is.EqualTo(Repertoire.LanternCadence().Id));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(9));
+    }
+
+    [Test]
+    public void Skip_Counts_The_Bars_Already_Played()
+    {
+        var conductor = new Conductor(Lantern(), Plan(3), new[] { (100L, 0) });
+        long bar3 = conductor.BarLines()[2];
+        Play(conductor, bar3 + 1, (int)(bar3 + 1));
+        conductor.Skip();
+        // Bars 1-3 of the prelude, then the cadence's first bar.
+        Assert.That(conductor.BarsBegun, Is.EqualTo(4));
+        Assert.That(conductor.CurrentId, Is.EqualTo(Repertoire.LanternCadence().Id));
+    }
+
+    [Test]
+    public void Cues_That_Change_Back_On_One_Bar_Leave_The_Performance_As_It_Was()
+    {
+        var cued = new Conductor(Lantern(), Plan(3), new[] { (5L, 0), (5L, 3) });
+        var plain = new Conductor(Lantern(), Plan(3));
+        long frames = plain.BarLines()[4] + Rate * 4;
+        Assert.That(Play(cued, frames, 4096), Is.EqualTo(Play(plain, frames, 4096)));
+    }
+
+    [Test]
+    public void A_Bar_Starting_On_The_Last_Frame_Is_Not_Begun()
+    {
+        var cued = new Conductor(Lantern(), Plan(0), new[] { (5L, 3) });
+        long bar5 = cued.BarLines()[4];
+        Play(cued, bar5, 4096);
+        Assert.That(cued.BarsBegun, Is.EqualTo(4));
+        Assert.That(cued.Plan.IntensityLevel, Is.EqualTo(0));
+        cued.Mix(new float[1], 1, 1f);
+        Assert.That(cued.BarsBegun, Is.EqualTo(5));
+        Assert.That(cued.Plan.IntensityLevel, Is.EqualTo(3));
+    }
+
+    [Test]
+    public void Cli_Change_Renders_And_Reports_Unreached_Bars()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "mondocanto-cue-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var stdout = new StringWriter();
+            var stderr = new StringWriter();
+            string path = Path.Combine(dir, "cue.wav");
+            int code = Mondocanto.Cli.Program.Run(new[] { "render", "--out", path, "--rate", "8000", "--change", "5:0", "--change", "9:1" }, stdout, stderr);
+            Assert.That(code, Is.EqualTo(0));
+            Assert.That(File.Exists(path), Is.True);
+            Assert.That(stderr.ToString(), Does.Contain("notice: --change 9:1: the render ends before bar 9"));
+            Assert.That(stderr.ToString(), Does.Not.Contain("--change 5:0"));
+
+            // A one-pass render with a cue ends where the joined prelude ends.
+            var conductor = new Conductor(Lantern(), new PerformancePlan(1, 3, 40, 8000), new[] { (5L, 0) });
+            long end = PreludeEnd(conductor);
+            Assert.That(new FileInfo(path).Length, Is.EqualTo(44 + end * 2));
+
+            // A file WAV cannot hold is refused before any rehearsal.
+            Assert.Throws<IOException>(() => Mondocanto.Cli.Program.Run(new[] { "render", "--out", Path.Combine(dir, "huge.wav"), "--seconds", "100000", "--change", "5:0" }, stdout, stderr));
+            Assert.That(File.Exists(Path.Combine(dir, "huge.wav")), Is.False);
+            Assert.Throws<ArgumentException>(() => Mondocanto.Cli.Program.Run(new[] { "render", "--out", Path.Combine(dir, "a.wav"), "--change", "0:1" }, stdout, stderr));
+            Assert.Throws<ArgumentException>(() => Mondocanto.Cli.Program.Run(new[] { "render", "--out", Path.Combine(dir, "b.wav"), "--change", "5" }, stdout, stderr));
+            Assert.Throws<ArgumentException>(() => Mondocanto.Cli.Program.Run(new[] { "render", "--out", Path.Combine(dir, "c.wav"), "--change" }, stdout, stderr));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+}

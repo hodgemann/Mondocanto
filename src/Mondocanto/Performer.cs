@@ -81,6 +81,8 @@ namespace Mondocanto
         public RealizedNote[] Notes = Array.Empty<RealizedNote>();
         public long[] BarSamples = Array.Empty<long>();
         public long LengthSamples;
+        // Bar lines that begin a bar: a bar line on the written end closes the piece instead.
+        internal int BarStarts;
     }
 
     /// <summary>
@@ -599,7 +601,9 @@ namespace Mondocanto
             long length = tickSample[(int)lengthAt];
             for (int i = 0; i < realized.Length; i++)
                 if (realized[i].EndSample > length) length = realized[i].EndSample;
-            return new Realization { Notes = realized, BarSamples = barSamples, LengthSamples = length };
+            int barStarts = (int)(nominal / barTicks) + (nominal % barTicks != 0 ? 1 : 0);
+            if (barStarts > bars) barStarts = bars;
+            return new Realization { Notes = realized, BarSamples = barSamples, LengthSamples = length, BarStarts = barStarts };
         }
 
         /// <summary>

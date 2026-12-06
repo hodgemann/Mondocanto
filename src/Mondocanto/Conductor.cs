@@ -115,6 +115,19 @@ namespace Mondocanto
         private long _endBeforeJoin;
         private string[] _issuesBeforeJoin = Array.Empty<string>();
         private int _levelBeforeJoin;
+        private int _barStartsBeforeJoin;
+        private int _joinedIndex = -1;
+        private int _issueLogBeforeJoin;
+        // Intensity cues by bar number as played (1-based, counted across pieces), in bar order
+        // and, within a bar, in the order given. Empty unless a host asked for cues.
+        private readonly (long Bar, int Level)[] _cues = Array.Empty<(long, int)>();
+        private int _cueNext;
+        private long _barsBegun;
+        private int _barStarts;
+        private int _nextBar;
+        private bool _holdAtPieceEnd;
+        // With cues, every issue met while playing, since a later piece or bar clears Issues().
+        private readonly List<string> _issueLog = new List<string>();
 
         public PerformancePlan Plan
         {
@@ -129,7 +142,17 @@ namespace Mondocanto
             }
         }
 
-        public Conductor(Rotation rotation, PerformancePlan plan)
+        public Conductor(Rotation rotation, PerformancePlan plan) : this(rotation, plan, null)
+        {
+        }
+
+        /// <summary>
+        /// A conductor that changes intensity at bars counted as played from the start: bar 1 is the
+        /// first bar of the first piece and the count runs on through later pieces. A cue on a piece's
+        /// first bar reads that piece at the new level; any other cue lands on its bar line before a
+        /// sample of the bar sounds. Cues on one bar act in the order given. Bars below 1 never come.
+        /// </summary>
+        internal Conductor(Rotation rotation, PerformancePlan plan, IList<(long Bar, int Level)>? cues)
         {
             if (rotation == null) throw new ArgumentNullException(nameof(rotation));
             if (plan == null) throw new ArgumentNullException(nameof(plan));
@@ -138,7 +161,38 @@ namespace Mondocanto
             for (int i = 0; i < scores.Length; i++) _rotation.Add(CloneScore(scores[i]));
             _plan = new PerformancePlan(plan.Seed, plan.IntensityLevel, plan.Expression, sampleRate);
             _plan.Gestures = plan.Gestures;
+            if (cues != null && cues.Count > 0)
+            {
+                var ordered = new List<(long Bar, int Level)>(cues);
+                var order = new List<int>(ordered.Count);
+                for (int i = 0; i < ordered.Count; i++) order.Add(i);
+                // A stable sort keeps the given order within a bar.
+                order.Sort(delegate (int a, int b)
+                {
+                    int cmp = ordered[a].Bar.CompareTo(ordered[b].Bar);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                });
+                _cues = new (long, int)[order.Count];
+                for (int i = 0; i < order.Count; i++) _cues[i] = ordered[order[i]];
+                while (_cueNext < _cues.Length && _cues[_cueNext].Bar < 1) _cueNext++;
+            }
             StartCurrent();
+        }
+
+        /// <summary>With cues, every issue met so far, including those a later piece cleared from Issues().</summary>
+        internal string[] IssuesSeen() { lock (_gate) return _issueLog.ToArray(); }
+
+        /// <summary>The current piece's bar lines as now scheduled, in absolute samples.</summary>
+        internal long[] BarLines() { lock (_gate) return (long[])_bars.Clone(); }
+
+        /// <summary>Bars begun so far, counted as played across pieces.</summary>
+        internal long BarsBegun { get { lock (_gate) return _barsBegun; } }
+
+        /// <summary>When set, playback stops at the end of the current piece instead of moving on.</summary>
+        internal bool HoldAtPieceEnd
+        {
+            get { lock (_gate) return _holdAtPieceEnd; }
+            set { lock (_gate) _holdAtPieceEnd = value; }
         }
 
         public long Position { get { lock (_gate) return _cursor; } }
@@ -169,6 +223,8 @@ namespace Mondocanto
         {
             lock (_gate)
             {
+                // Bars already played into stay counted. A cue on a bar not yet played waits for the next piece.
+                CountPlayedBars();
                 if (_pendingBar >= 0) _plan.IntensityLevel = _pendingLevel;
                 _pendingBar = -1;
                 _rotation.Skip();
@@ -184,6 +240,7 @@ namespace Mondocanto
                 int removed = _rotation.Remove(id);
                 if (removed > 0 && current)
                 {
+                    CountPlayedBars();
                     // A change that was waiting for the next bar still belongs to the piece that follows.
                     if (_pendingBar >= 0) _plan.IntensityLevel = _pendingLevel;
                     _pendingBar = -1;
@@ -216,15 +273,25 @@ namespace Mondocanto
                         ApplyAtBar();
                     if (_cursor >= _end)
                     {
-                        if (!AdvancePiece())
+                        // The bars this piece played into stay counted when the next piece starts.
+                        CountPlayedBars();
+                        if (_holdAtPieceEnd || !AdvancePiece())
                         {
                             done = frames;
                             break;
                         }
                         continue;
                     }
+                    if (ReachBars()) continue;
                     long room = _end - _cursor;
                     int chunk = room > frames - done ? frames - done : (int)room;
+                    if (_cueNext < _cues.Length && _nextBar < _barStarts && _nextBar < _bars.Length)
+                    {
+                        // While a cue waits, stop on every bar line: the count must see each bar so the
+                        // cued one lands before its first sample.
+                        long untilCue = _bars[_nextBar] - _cursor;
+                        if (untilCue > 0 && untilCue < chunk) chunk = (int)untilCue;
+                    }
                     if (_pendingBar >= 0 && _pendingBar < _bars.Length)
                     {
                         long until = _bars[_pendingBar] - _cursor;
@@ -240,6 +307,8 @@ namespace Mondocanto
                     _cursor += chunk;
                     done += chunk;
                 }
+                // Count the bars this buffer played into, so the count is exact between calls.
+                CountPlayedBars();
                 Write(interleaved, channels, frames, volume);
             }
         }
@@ -274,6 +343,8 @@ namespace Mondocanto
             _origin = _cursor;
             _joinedAt = -1;
             _issues.Clear();
+            _barStarts = 0;
+            _nextBar = 0;
             Score? score = _rotation.Current;
             if (score == null)
             {
@@ -283,9 +354,19 @@ namespace Mondocanto
                 _pendingBar = -1;
                 return;
             }
+            // A cue on the first bar of this piece reads the piece at the cued level.
+            int levelBeforeCue = _plan.IntensityLevel;
+            int firstCue = _cueNext;
+            long firstBar = _barsBegun + 1;
+            while (firstCue < _cues.Length && _cues[firstCue].Bar < firstBar) firstCue++;
+            while (firstCue < _cues.Length && _cues[firstCue].Bar == firstBar)
+                _plan.IntensityLevel = _cues[firstCue++].Level;
             Realization made = Performer.Realize(score, _plan, _issues);
             if (_issues.Count > 0 || made.LengthSamples <= 0)
             {
+                // No bar of this piece is played, so the cue waits for the next piece.
+                _plan.IntensityLevel = levelBeforeCue;
+                if (_cues.Length > 0) _issueLog.AddRange(_issues);
                 _notes = Array.Empty<ScheduledNote>();
                 _bars = Array.Empty<long>();
                 _end = _origin;
@@ -294,7 +375,9 @@ namespace Mondocanto
             }
             if (!Fits(made, _origin))
             {
+                _plan.IntensityLevel = levelBeforeCue;
                 _issues.Add(TimeIssue(score, _origin));
+                if (_cues.Length > 0) _issueLog.AddRange(_issues);
                 _notes = Array.Empty<ScheduledNote>();
                 _bars = Array.Empty<long>();
                 _end = _origin;
@@ -306,6 +389,71 @@ namespace Mondocanto
             for (int i = 0; i < _bars.Length; i++) _bars[i] = made.BarSamples[i] + _origin;
             _end = _origin + made.LengthSamples;
             _pendingBar = -1;
+            _cueNext = firstCue;
+            _barStarts = made.BarStarts;
+            if (_barStarts > 0 && _bars.Length > 0)
+            {
+                _barsBegun++;
+                _nextBar = 1;
+            }
+        }
+
+        /// <summary>
+        /// Counts the bars whose first sample has played. Their cues have landed already, since playback
+        /// stops on every bar line while a cue waits; any left could not land and are dropped.
+        /// </summary>
+        private void CountPlayedBars()
+        {
+            while (_nextBar < _barStarts && _nextBar < _bars.Length && _bars[_nextBar] < _cursor)
+            {
+                _barsBegun++;
+                _nextBar++;
+            }
+            while (_cueNext < _cues.Length && _cues[_cueNext].Bar <= _barsBegun) _cueNext++;
+        }
+
+        /// <summary>
+        /// Counts the bar lines the playhead has reached, just before their first sample plays, and
+        /// plays the cues of each. Returns true when
+        /// a cue changed the schedule, so the caller looks again at the piece end and the next bar.
+        /// </summary>
+        private bool ReachBars()
+        {
+            bool changed = false;
+            while (_nextBar < _barStarts && _nextBar < _bars.Length && _bars[_nextBar] <= _cursor)
+            {
+                bool onTheLine = _bars[_nextBar] == _cursor;
+                _barsBegun++;
+                _nextBar++;
+                while (_cueNext < _cues.Length && _cues[_cueNext].Bar <= _barsBegun)
+                {
+                    (long bar, int level) = _cues[_cueNext++];
+                    // A cue whose bar line slipped past without a stop cannot land on it; it is dropped.
+                    if (bar == _barsBegun && onTheLine)
+                    {
+                        // The written bar is the one just counted, even when another bar line shares its sample.
+                        if (level == _plan.IntensityLevel)
+                        {
+                            _pendingBar = -1;
+                        }
+                        else
+                        {
+                            _pendingLevel = level;
+                            _pendingBar = _nextBar - 1;
+                            ApplyAtBar();
+                        }
+                        changed = true;
+                    }
+                }
+                if (_cursor >= _end)
+                {
+                    // A reading that ends the piece on this line plays no sample of the bar: it is not begun.
+                    _barsBegun--;
+                    _nextBar--;
+                    break;
+                }
+            }
+            return changed;
         }
 
         private bool AdvancePiece()
@@ -337,7 +485,7 @@ namespace Mondocanto
             _pendingBar = -1;
             if (barIndex < 0 || barIndex >= _bars.Length) return;
             long barAt = _bars[barIndex];
-            if (_joinedAt == barAt && _cursor == barAt)
+            if (_joinedAt == barAt && _joinedIndex == barIndex && _cursor == barAt)
             {
                 // A second change on the same bar, before a sample of it has sounded, starts from
                 // the state the first change found: changes at one bar act as one change to the
@@ -347,23 +495,29 @@ namespace Mondocanto
                 _end = _endBeforeJoin;
                 _issues.Clear();
                 _issues.AddRange(_issuesBeforeJoin);
+                _barStarts = _barStartsBeforeJoin;
+                // The reading this change replaces never plays: its issues are not kept.
+                if (_issueLog.Count > _issueLogBeforeJoin) _issueLog.RemoveRange(_issueLogBeforeJoin, _issueLog.Count - _issueLogBeforeJoin);
                 if (level == _levelBeforeJoin)
                 {
                     _plan.IntensityLevel = level;
                     _joinedAt = -1;
                     return;
                 }
-                barIndex = BarIndexAt(barAt);
+                if (barIndex >= _bars.Length || _bars[barIndex] != barAt) barIndex = BarIndexAt(barAt);
                 if (barIndex < 0) return;
             }
             else
             {
                 _joinedAt = barAt;
+                _joinedIndex = barIndex;
+                _issueLogBeforeJoin = _issueLog.Count;
                 _notesBeforeJoin = _notes;
                 _barsBeforeJoin = _bars;
                 _endBeforeJoin = _end;
                 _issuesBeforeJoin = _issues.ToArray();
                 _levelBeforeJoin = _plan.IntensityLevel;
+                _barStartsBeforeJoin = _barStarts;
             }
             ScheduledNote[] before = _notes;
             _plan.IntensityLevel = level;
@@ -383,6 +537,7 @@ namespace Mondocanto
             }
             _issues.Clear();
             _issues.AddRange(fresh);
+            if (_cues.Length > 0) _issueLog.AddRange(fresh);
             if (failed)
             {
                 var held = new List<ScheduledNote>();
@@ -393,6 +548,8 @@ namespace Mondocanto
                 for (int i = 0; i < _notes.Length; i++)
                     if (_notes[i].EndSample > heldEnd) heldEnd = _notes[i].EndSample;
                 _end = heldEnd;
+                // Only the held notes ring on: no later bar of this piece begins.
+                if (_barStarts > barIndex + 1) _barStarts = barIndex + 1;
                 return;
             }
             List<ScheduledNote> kept = Join(before, made, shift, barAt, barTick, _plan.SampleRate, _plan.Expression <= 0);

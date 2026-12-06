@@ -13,6 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Mondocanto/Mondocanto.csproj" />
+    <ProjectReference Include="../../src/Mondocanto.Cli/Mondocanto.Cli.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="NUnit.Framework" />

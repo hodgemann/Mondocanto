@@ -13,7 +13,8 @@ namespace Mondocanto.Cli;
 /// The default length is one pass of Lantern Prelude. A longer <c>--seconds</c> continues into
 /// Lantern Cadence and then loops. <c>--piece stride</c> plays Lantern Stride instead. Notices
 /// about what the page asks of a player go to standard error; the file is still written. An
-/// existing file is left untouched.
+/// existing file is left untouched. <c>--change BAR:LEVEL</c> (repeatable) changes the intensity on
+/// that bar, counted from 1 as played across pieces, so a bar-line join can be heard.
 /// </summary>
 internal static class Program
 {
@@ -30,9 +31,9 @@ internal static class Program
         }
     }
 
-    private static int Run(string[] args, TextWriter stdout, TextWriter stderr)
+    internal static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|all|none]";
+        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|all|none] [--change BAR:LEVEL ...]";
         if (args.Length == 0)
         {
             stderr.WriteLine(usage);
@@ -54,6 +55,7 @@ internal static class Program
         long seconds = 0;
         HouseGestures gestures = HouseGestures.All;
         string piece = "lantern";
+        var cues = new List<(long Bar, int Level)>();
         for (int i = 1; i < args.Length; i++)
         {
             string opt = args[i];
@@ -84,6 +86,12 @@ internal static class Program
                     throw new ArgumentException("missing gesture list for --isolate");
                 gestures = ParseGestures(args[++i]);
             }
+            else if (opt == "--change")
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("missing BAR:LEVEL for --change");
+                cues.Add(ParseChange(args[++i]));
+            }
             else throw new ArgumentException("unknown or incomplete music option '" + opt + "'");
         }
         if (outPath == null || string.IsNullOrWhiteSpace(outPath)) throw new ArgumentException("mondocanto render needs --out file.wav");
@@ -109,13 +117,13 @@ internal static class Program
             Technique.Check(score, notices);
             foreach (string notice in notices) stderr.WriteLine("notice: " + score.Id + ": " + notice);
         }
-        long frames;
+        long frames = 0;
         if (seconds > 0)
         {
             if (seconds > long.MaxValue / rate) throw new ArgumentException("that many seconds does not fit in a sample count");
             frames = seconds * rate;
         }
-        else
+        else if (cues.Count == 0)
         {
             var issues = new List<string>();
             Realization made = Performer.Realize(first, plan, issues);
@@ -126,16 +134,74 @@ internal static class Program
             }
             frames = made.LengthSamples;
         }
-        var conductor = new Conductor(rotation, plan);
+        var conductor = cues.Count > 0 ? new Conductor(rotation, plan, cues) : new Conductor(rotation, plan);
         string[] conductorIssues = conductor.Issues();
         if (conductorIssues.Length > 0)
         {
             foreach (string issue in conductorIssues) stderr.WriteLine(issue);
             return 1;
         }
+        if (cues.Count > 0)
+        {
+            // Refuse a file WAV cannot hold before rehearsing it.
+            if (seconds > 0 && frames > WavFile.MaxFrames)
+                throw new IOException("WAV cannot hold that many samples: its size field is 32-bit.");
+            // A dry run of the same performance: cues move bars, so it finds where a one-pass render
+            // really ends, which bars come and any issue a re-reading meets, before a file is written.
+            var dry = new Conductor(rotation, plan, cues);
+            dry.HoldAtPieceEnd = seconds == 0;
+            // A one-pass rehearsal stops one frame past what WAV can hold, then refuses the file.
+            long reached = Rehearse(dry, seconds == 0 ? WavFile.MaxFrames + 1 : frames);
+            if (seconds == 0)
+            {
+                if (reached > WavFile.MaxFrames)
+                    throw new IOException("WAV cannot hold that many samples: its size field is 32-bit.");
+                frames = reached;
+            }
+            string[] seen = dry.IssuesSeen();
+            if (seen.Length > 0)
+            {
+                foreach (string issue in seen) stderr.WriteLine(issue);
+                return 1;
+            }
+            long begun = dry.BarsBegun;
+            foreach ((long cueBar, int cueLevel) in cues)
+                if (cueBar > begun)
+                    stderr.WriteLine("notice: --change " + cueBar + ":" + cueLevel + ": the render ends before bar " + cueBar);
+        }
         WavFile.Write(outPath, rate, conductor, frames);
         stdout.WriteLine("wrote " + frames + " frames at " + rate + " Hz to " + outPath);
         return 0;
+    }
+
+    /// <summary>
+    /// Plays up to <paramref name="frames"/> frames into a scratch buffer and returns how far the
+    /// playhead went. A conductor holding at the piece end stops there.
+    /// </summary>
+    private static long Rehearse(Conductor conductor, long frames)
+    {
+        var buffer = new float[4096];
+        long played = 0;
+        while (played < frames)
+        {
+            long before = conductor.Position;
+            conductor.Mix(frames - played >= buffer.Length ? buffer : new float[frames - played], 1, 1f);
+            long moved = conductor.Position - before;
+            if (moved <= 0) break;
+            played += moved;
+        }
+        return conductor.Position;
+    }
+
+    private static (long Bar, int Level) ParseChange(string value)
+    {
+        int colon = value.IndexOf(':');
+        if (colon <= 0
+            || !long.TryParse(value.Substring(0, colon), NumberStyles.Integer, CultureInfo.InvariantCulture, out long bar)
+            || !int.TryParse(value.Substring(colon + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int level))
+            throw new ArgumentException("--change takes BAR:LEVEL, for example 5:3; got '" + value + "'");
+        if (bar < 1) throw new ArgumentException("--change bars count from 1; got '" + value + "'");
+        return (bar, level);
     }
 
     private static HouseGestures ParseGestures(string value)

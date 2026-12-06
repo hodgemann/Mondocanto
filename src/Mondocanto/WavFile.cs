@@ -12,6 +12,9 @@ namespace Mondocanto
     /// </summary>
     public static class WavFile
     {
+        /// <summary>The most 16-bit mono frames the 32-bit WAV size field can describe.</summary>
+        internal const long MaxFrames = (uint.MaxValue - 36L) / 2L;
+
         public static void Write(string path, int sampleRate, Conductor conductor, long frames)
         {
             if (path == null || string.IsNullOrWhiteSpace(path)) throw new ArgumentException("a path is required", nameof(path));
@@ -22,8 +25,7 @@ namespace Mondocanto
                 throw new ArgumentException("sample rate does not match the performance", nameof(sampleRate));
             if (File.Exists(path)) throw new IOException("refusing to overwrite " + path);
             // Compare before multiplying. frames * 2 wraps negative past long.MaxValue / 2 and would pass a later check.
-            long maxFrames = (uint.MaxValue - 36L) / 2L;
-            if (frames > maxFrames)
+            if (frames > MaxFrames)
                 throw new IOException("WAV cannot hold that many samples: its size field is 32-bit.");
             long bytes = frames * 2L;
             var buffer = new float[4096];
