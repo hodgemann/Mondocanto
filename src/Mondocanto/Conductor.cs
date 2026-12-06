@@ -117,6 +117,9 @@ namespace Mondocanto
         private int _levelBeforeJoin;
         private int _barStartsBeforeJoin;
         private int _joinedIndex = -1;
+        // Whether the last join was a host change rather than a cue: only a host change on the
+        // first bar is an override a skip hands on; a cue there is just the bar's own reading.
+        private bool _joinedByHost;
         private int _issueLogBeforeJoin;
         // Intensity cues by bar number as played (1-based, counted across pieces), in bar order
         // and, within a bar, in the order given. Empty unless a host asked for cues.
@@ -281,16 +284,26 @@ namespace Mondocanto
                 if (_mono.Length < frames) _mono = new float[frames];
                 for (int i = 0; i < frames; i++) _mono[i] = 0f;
                 int done = 0;
+                int stuck = 0;
                 while (done < frames)
                 {
                     if (_pendingBar >= 0 && _pendingBar < _bars.Length && _cursor >= _bars[_pendingBar])
-                        ApplyAtBar();
+                        ApplyAtBar(true);
                     if (_cursor >= _end)
                     {
                         // The bars this piece played into stay counted when the next piece starts.
                         CountPlayedBars();
+                        // A piece cut to nothing at its origin sounded no bar: give its first bar back,
+                        // as a skip before any sound does, so the next piece takes that number.
+                        if (_cursor == _origin) ReleaseUnheardFirstBar();
                         if (_holdAtPieceEnd || !AdvancePiece())
                         {
+                            done = frames;
+                            break;
+                        }
+                        if (++stuck > _rotation.Count)
+                        {
+                            // Every piece cuts to nothing at the origin: the count cannot move on.
                             done = frames;
                             break;
                         }
@@ -311,7 +324,7 @@ namespace Mondocanto
                         long until = _bars[_pendingBar] - _cursor;
                         if (until <= 0)
                         {
-                            ApplyAtBar();
+                            ApplyAtBar(true);
                             continue;
                         }
                         if (until < chunk) chunk = (int)until;
@@ -320,6 +333,9 @@ namespace Mondocanto
                     MixChunk(_cursor, chunk, done);
                     _cursor += chunk;
                     done += chunk;
+                    stuck = 0;
+                    // The handed-over first bar has sounded: its host override is spent.
+                    if (_hasAfterFirstCues && _cursor > _origin) _hasAfterFirstCues = false;
                 }
                 // Count the bars this buffer played into, so the count is exact between calls.
                 CountPlayedBars();
@@ -331,6 +347,8 @@ namespace Mondocanto
         {
             // The host's change comes after any level a cut handed on.
             _hasCarry = false;
+            // A newer host request supersedes the override waiting on a handed-over first bar.
+            if (_hasAfterFirstCues) _afterFirstCues = level;
             if (level == _plan.IntensityLevel)
             {
                 _pendingBar = -1;
@@ -345,7 +363,7 @@ namespace Mondocanto
             {
                 _pendingLevel = level;
                 _pendingBar = here;
-                ApplyAtBar();
+                ApplyAtBar(true);
                 return;
             }
             int next = NextBarAfter(_cursor);
@@ -417,7 +435,8 @@ namespace Mondocanto
             _end = _origin + made.LengthSamples;
             _pendingBar = -1;
             _cueNext = firstCue;
-            _hasAfterFirstCues = false;
+            // The override stays until the handed-over bar sounds (Mix spends it) or a newer host
+            // change supersedes it; a piece skipped again before it sounds hands it on once more.
             _hasCarry = false;
             _barStarts = made.BarStarts;
             if (_barStarts > 0 && _bars.Length > 0)
@@ -437,7 +456,9 @@ namespace Mondocanto
         private void ReleaseUnheardFirstBar()
         {
             if (_cursor != _origin || _nextBar != 1 || _barsBegun < 1 || _bars.Length == 0 || _bars[0] != _origin) return;
-            if (_joinedAt == _origin)
+            // A host change on the first bar is an override to hand on; a cue there is the bar's own
+            // reading, not an override. An override already waiting stays with the bar across skips.
+            if ((_joinedAt == _origin && _joinedByHost) || _hasAfterFirstCues)
             {
                 _afterFirstCues = _plan.IntensityLevel;
                 _hasAfterFirstCues = true;
@@ -495,18 +516,27 @@ namespace Mondocanto
                         {
                             _pendingLevel = level;
                             _pendingBar = _nextBar - 1;
-                            ApplyAtBar();
+                            ApplyAtBar(false);
                         }
                         changed = true;
                     }
+                }
+                // A change that restores a failed reading can reinstate a cap that excludes the bar
+                // just counted: that bar never began, so give its number and its cues back.
+                if (_nextBar > _barStarts)
+                {
+                    _barsBegun--;
+                    _nextBar--;
+                    while (_cueNext > 0 && _cues[_cueNext - 1].Bar > _barsBegun) _cueNext--;
                 }
                 if (_cursor >= _end)
                 {
                     // A reading that ends the piece on this line plays no sample of any bar that
                     // starts on it: none of them is begun. The next piece plays those bar numbers,
                     // at the level in force when the line was reached, and takes their cues again
-                    // (StartCurrent). The first bar stays with the piece that was read for it, so
-                    // every piece moves the count on.
+                    // (StartCurrent). The first bar stays counted here; if the piece sounded nothing
+                    // at its origin, Mix gives that bar back too, and its no-progress guard keeps a
+                    // rotation of such pieces from spinning inside one call.
                     bool released = false;
                     while (_nextBar > 1 && _bars[_nextBar - 1] >= _cursor)
                     {
@@ -547,13 +577,14 @@ namespace Mondocanto
             return false;
         }
 
-        private void ApplyAtBar()
+        private void ApplyAtBar(bool byHost)
         {
             int barIndex = _pendingBar;
             int level = _pendingLevel;
             _pendingBar = -1;
             if (barIndex < 0 || barIndex >= _bars.Length) return;
             long barAt = _bars[barIndex];
+            _joinedByHost = byHost;
             if (_joinedAt == barAt && _joinedIndex == barIndex && _cursor == barAt)
             {
                 // A second change on the same bar, before a sample of it has sounded, starts from

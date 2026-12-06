@@ -4041,6 +4041,113 @@ public class BarCueTests
             Directory.Delete(dir, true);
         }
     }
+
+    private static Score OriginCut() => new Score
+    {
+        Id = "origincut",
+        Divisions = 1,
+        BeatsPerBar = 1,
+        TempoBpm = 240,
+        LengthTicks = 2,
+        Voices = new[] { new Voice { Id = "v", Timbre = Timbre.Strings, EnterAtLevel = 2 } },
+        Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 1, Duration = 1, Velocity = 80 } },
+    };
+
+    [Test]
+    public void A_Host_Override_On_A_Handed_Bar_Survives_Repeated_Skips()
+    {
+        var rotation = new Rotation();
+        var a = OneBarPerSample(); a.Id = "a";
+        var b = OneBarPerSample(); b.Id = "b";
+        var c = OneBarPerSample(); c.Id = "c";
+        rotation.Add(a); rotation.Add(b); rotation.Add(c);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (1L, 3) });
+        conductor.SetIntensity(1);
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo("b"));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(1));
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo("c"));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(1), "the host override stays on the handed-over bar until it plays");
+    }
+
+    [Test]
+    public void A_Newer_Host_Change_Supersedes_The_Handed_Bar_Override()
+    {
+        var rotation = new Rotation();
+        var a = OneBarPerSample(); a.Id = "a";
+        var broken = new Score { Id = "broken", Divisions = 0, BeatsPerBar = 1, TempoBpm = 60, Voices = Array.Empty<Voice>(), Notes = Array.Empty<ScoreNote>() };
+        var c = OneBarPerSample(); c.Id = "c";
+        rotation.Add(a); rotation.Add(broken); rotation.Add(c);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (1L, 3) });
+        conductor.SetIntensity(1);
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo("broken"));
+        conductor.SetIntensity(2);
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo("c"));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(2), "the newer host change wins over the saved override");
+    }
+
+    [Test]
+    public void A_Skip_After_An_Origin_Cut_Does_Not_Mistake_The_Cue_For_A_Host_Change()
+    {
+        var rotation = new Rotation();
+        rotation.Add(OriginCut());
+        var next = OneBarPerSample(); next.Id = "next";
+        rotation.Add(next);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 2, 0, 1), new[] { (1L, 2), (2L, 0) });
+        conductor.HoldAtPieceEnd = true;
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.Position, Is.EqualTo(0));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(0), "the piece sounded nothing, so it begins no bar");
+        conductor.HoldAtPieceEnd = false;
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo("next"));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(1));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(2), "bar 2's cut was a cue, not a host change");
+    }
+
+    [Test]
+    public void An_Origin_Cut_Piece_Begins_No_Bar_On_Automatic_Advance()
+    {
+        var rotation = new Rotation();
+        rotation.Add(OriginCut());
+        var next = OneBarPerSample(); next.Id = "next";
+        rotation.Add(next);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 2, 0, 1), new[] { (1L, 2), (2L, 0) });
+        // The first piece is cut to nothing at its origin, so it begins no bar: the next piece
+        // takes bar 1, the same number a skip before any sound would hand it.
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.CurrentId, Is.EqualTo("next"));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(1));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void A_Rotation_Of_Origin_Cut_Pieces_Does_Not_Spin()
+    {
+        var rotation = new Rotation();
+        for (int i = 0; i < 3; i++) { var s = OriginCut(); s.Id = "oc" + i; rotation.Add(s); }
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 2, 0, 1), new[] { (1L, 2), (2L, 0) });
+        // Every piece cuts to nothing at the origin: the no-progress guard ends the call in silence.
+        conductor.Mix(new float[8], 1, 1f);
+        Assert.That(conductor.Position, Is.EqualTo(0));
+        Assert.That(conductor.IssuesSeen(), Is.Empty);
+    }
+
+    [Test]
+    public void A_Cue_That_Cancels_A_Recovery_Does_Not_Keep_Its_Bar()
+    {
+        var rotation = new Rotation();
+        rotation.Add(PedalTooLong(60, 5, new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 5, Velocity = 80 } }));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (2L, 3), (3L, 3) });
+        conductor.Mix(new float[3], 1, 1f);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(2));
+        conductor.SetIntensity(0);
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(2), "the cue restored the failed reading; its bar did not begin");
+    }
 }
 
 public class PageClockTests

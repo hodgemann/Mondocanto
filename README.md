@@ -1,4 +1,4 @@
-# Mondocanto 0.7.2
+# Mondocanto 0.7.3
 
 One performer for a written score.
 
@@ -71,9 +71,12 @@ bar 11. A bar line on a piece's written end closes the piece and is not a bar. A
 piece's first bar plays that piece at the new level from its start. Any other change lands on
 its bar line before a sample of the bar sounds. A change that ends the piece on its bar line
 begins no bar on that line: the next piece takes those bar numbers and their changes, at the level
-the line was reached at. Likewise a piece a host skips or removes (`Conductor.Skip`,
-`Conductor.Remove`) before a sample of it sounds begins no bar. Several changes on one bar act
-in the order given, as one change to the last level. LEVEL is any integer, as for `--level`.
+the line was reached at. A piece that sounds nothing begins no bar, whether a host skips or removes
+it before a sample of it sounds (`Conductor.Skip`, `Conductor.Remove`) or a change at its very start
+cuts it to nothing; the next piece takes its first bar number too. A host change made on a handed-over
+first bar after its cues stays with that bar until it sounds, and a newer host change supersedes it.
+Several changes on one bar act in the order given, as one change to the last level. LEVEL is any
+integer, as for `--level`.
 Without `--seconds`, the file ends where the changed prelude ends. A change on a bar the render never begins prints a
 notice and the file is still written. A render without `--change` is the same file as before.
 
