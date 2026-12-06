@@ -3417,6 +3417,66 @@ public class RobustnessTests
         Assert.That(Conductor.Join(new[] { note }, made, 0, bar, 10, 10000, false).Single().EndSample, Is.EqualTo(long.MaxValue));
     }
 
+    private static ScheduledNote Bowed(long start, long end) => new ScheduledNote
+    {
+        Index = 0,
+        Voice = 0,
+        Pitch = 60,
+        Velocity = 80,
+        Timbre = Timbre.Strings,
+        StartSample = start,
+        EndSample = end,
+        DecayEndSample = end,
+        UndampedEndSample = end,
+    };
+
+    private static Realization BowedReading(long end) => new Realization
+    {
+        Notes = new[] { new RealizedNote { Index = 0, Voice = 0, Pitch = 60, Velocity = 80, Timbre = Timbre.Strings, EndSample = end, DecayEndSample = end, UndampedEndSample = end } },
+        BarSamples = new long[] { 0 },
+        LengthSamples = end,
+    };
+
+    [Test]
+    public void A_Note_Cut_On_A_Bar_Line_Follows_A_Second_Reading_On_The_Same_Sample()
+    {
+        // A join at 500 cuts a strings note there: its undamped end is now the bar itself.
+        ScheduledNote cut = Conductor.Join(new[] { Bowed(0, 1000) }, BowedReading(500), 0, 500, 10, 1000, false).Single();
+        Assert.That(cut.UndampedEndSample, Is.EqualTo(500));
+        Assert.That(cut.EndSample, Is.GreaterThan(500));
+        // A second bar line on the same sample reads it held to 1200. No sample of the release has
+        // played (the revival guard is a strict undamped < bar), so the newer reading holds.
+        ScheduledNote again = Conductor.Join(new[] { cut }, BowedReading(1200), 0, 500, 10, 1000, false).Single();
+        Assert.That(again.EndSample, Is.EqualTo(1200));
+        Assert.That(again.UndampedEndSample, Is.EqualTo(1200));
+        Assert.That(again.ShapeEndSample, Is.EqualTo(1000), "the shape is still the stroke's");
+        Assert.That(again.JoinSample, Is.EqualTo(500));
+        Assert.That(again.JoinLevel, Is.EqualTo(1.0), "the cut had not begun to fade");
+        Assert.That(Synth.ReleaseAt(again, 1000, 500), Is.EqualTo(Synth.ReleaseAt(cut, 1000, 500)));
+    }
+
+    [Test]
+    public void A_Note_Cut_At_An_Earlier_Join_Finishes_Its_Release_At_A_Later_One()
+    {
+        // A join at 500 cuts a strings note; a later bar line falls inside its release, and the
+        // reading there would hold the note to 1200. Its own end has passed: it only finishes fading.
+        ScheduledNote cut = Conductor.Join(new[] { Bowed(0, 1000) }, BowedReading(500), 0, 500, 10, 1000, false).Single();
+        long later = 500 + (cut.EndSample - 500) / 2;
+        Assert.That(later, Is.GreaterThan(500).And.LessThan(cut.EndSample), "the later bar is inside the release");
+        ScheduledNote kept = Conductor.Join(new[] { cut }, BowedReading(1200), 0, later, 10, 1000, false).Single();
+        Assert.That(kept.EndSample, Is.EqualTo(cut.EndSample), "no reading revives it");
+        Assert.That(kept.JoinSample, Is.EqualTo(cut.JoinSample), "the release under way is not spliced again");
+        Assert.That(kept.JoinLevel, Is.EqualTo(cut.JoinLevel));
+        Assert.That(kept.ShapeEndSample, Is.EqualTo(cut.ShapeEndSample));
+        Assert.That(kept.UndampedEndSample, Is.LessThanOrEqualTo(later), "it stays finished for any later join");
+        for (long s = later; s <= cut.EndSample; s++)
+            Assert.That(Synth.ReleaseAt(kept, 1000, s), Is.EqualTo(Synth.ReleaseAt(cut, 1000, s)), "sample " + s);
+        // A third join, later still, keeps it fading too.
+        long third = later + (cut.EndSample - later) / 2;
+        ScheduledNote last = Conductor.Join(new[] { kept }, BowedReading(1200), 0, third, 10, 1000, false).Single();
+        Assert.That(last.EndSample, Is.EqualTo(cut.EndSample));
+    }
+
     [Test]
     public void A_Join_Inside_One_Mix_Call_Is_The_Same_In_Any_Chunks()
     {
