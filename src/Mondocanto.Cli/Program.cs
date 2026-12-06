@@ -30,7 +30,7 @@ internal static class Program
 
     private static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N]";
+        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--isolate rubato|roll|lead|voicing|tenuto|agogic|all|none]";
         if (args.Length == 0)
         {
             stderr.WriteLine(usage);
@@ -50,6 +50,7 @@ internal static class Program
         int expression = 40;
         int rate = HouseStyle.DefaultSampleRate;
         long seconds = 0;
+        HouseGestures gestures = HouseGestures.All;
         for (int i = 1; i < args.Length; i++)
         {
             string opt = args[i];
@@ -66,6 +67,12 @@ internal static class Program
             else if (opt == "--expression") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--expression'"); expression = number; }
             else if (opt == "--rate") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--rate'"); rate = number; }
             else if (opt == "--seconds") { if (!TakeLong(args, ref i, out span)) throw new ArgumentException("invalid integer value for '--seconds'"); seconds = span; }
+            else if (opt == "--isolate")
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("missing gesture list for --isolate");
+                gestures = ParseGestures(args[++i]);
+            }
             else throw new ArgumentException("unknown or incomplete music option '" + opt + "'");
         }
         if (outPath == null || string.IsNullOrWhiteSpace(outPath)) throw new ArgumentException("mondocanto render needs --out file.wav");
@@ -73,6 +80,7 @@ internal static class Program
         if (seconds < 0) throw new ArgumentException("seconds must be zero (one pass of the prelude) or positive");
 
         var plan = new PerformancePlan(seed, level, expression, rate);
+        plan.Gestures = gestures;
         Score prelude = Repertoire.LanternPrelude();
         long frames;
         if (seconds > 0)
@@ -104,6 +112,27 @@ internal static class Program
         WavFile.Write(outPath, rate, conductor, frames);
         stdout.WriteLine("wrote " + frames + " frames at " + rate + " Hz to " + outPath);
         return 0;
+    }
+
+    private static HouseGestures ParseGestures(string value)
+    {
+        HouseGestures result = HouseGestures.None;
+        foreach (string part in value.Split(','))
+        {
+            switch (part.Trim().ToLowerInvariant())
+            {
+                case "none": break;
+                case "all": result |= HouseGestures.All; break;
+                case "rubato": result |= HouseGestures.Rubato; break;
+                case "roll": result |= HouseGestures.Roll; break;
+                case "lead": result |= HouseGestures.Lead; break;
+                case "voicing": result |= HouseGestures.Voicing; break;
+                case "tenuto": result |= HouseGestures.Tenuto; break;
+                case "agogic": result |= HouseGestures.Agogic; break;
+                default: throw new ArgumentException("unknown gesture '" + part + "' in --isolate");
+            }
+        }
+        return result;
     }
 
     private static bool TakeInt(string[] args, ref int i, out int value)

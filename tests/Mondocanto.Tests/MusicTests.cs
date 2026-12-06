@@ -714,6 +714,92 @@ public class PerformerTests
     }
 
     [Test]
+    public void Isolating_Roll_Keeps_The_Page_In_Time()
+    {
+        var score = Meter();
+        score.Phrases = new[] { new PhraseMark { Start = 0, End = 16 } };
+        var plan = Plan(100, rate: 10000);
+        plan.Gestures = HouseGestures.Roll;
+        Realization made = Play(score, plan);
+        // Rubato off: tick 4 is exactly 10000 samples. Roll on: the chord is spread. Voicing off.
+        Assert.That(Starts(made, 64), Is.EqualTo(10000));
+        Assert.That(Note(made, 67).StartSample, Is.GreaterThan(Note(made, 60).StartSample));
+        Assert.That(Note(made, 67).Velocity, Is.EqualTo(70));
+    }
+
+    [Test]
+    public void Gesture_None_Keeps_Written_Marks()
+    {
+        var score = new Score
+        {
+            Id = "none-page",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 8,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 8 } },
+            TempoMarks = new[] { new TempoMark { Start = 0, End = 8, FromPerMille = 500, ToPerMille = 500 } },
+            Pedals = new[] { new PedalMark { Start = 0, End = 8 } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80, Articulation = Articulation.Tenuto },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 0, Duration = 4, Velocity = 80, Articulation = Articulation.Accent },
+                new ScoreNote { Voice = 0, Pitch = 67, Start = 4, Duration = 4, Velocity = 80, Articulation = Articulation.Staccato },
+            },
+        };
+        var plan = Plan(100);
+        plan.Gestures = HouseGestures.None;
+        Realization made = Play(score, plan);
+        // Written half-speed: tick 4 at 2000; the pedal rings the tenuto to tick 8 = 4000.
+        Assert.That(Starts(made, 67), Is.EqualTo(2000));
+        Assert.That(Note(made, 60).EndSample, Is.EqualTo(4000));
+        // Tenuto lift and voicing off; the written accent x1.15 stays.
+        Assert.That(Note(made, 60).Velocity, Is.EqualTo(80));
+        Assert.That(Note(made, 64).Velocity, Is.EqualTo(92));
+        // Staccato halving stays: release 8 is outside the pedal, so it ends at tick 6 = 3000.
+        Assert.That(Note(made, 67).EndSample, Is.EqualTo(3000));
+    }
+
+    [Test]
+    public void Lead_Only_Separates_Ranks_And_Roll_Only_Spreads_Chords()
+    {
+        var score = new Score
+        {
+            Id = "lead-chord",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[]
+            {
+                new Voice { Id = "low", Timbre = Timbre.Piano, Priority = 0 },
+                new Voice { Id = "top", Timbre = Timbre.Piano, Priority = 1 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 38, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 67, Start = 0, Duration = 4, Velocity = 80 },
+            },
+        };
+        var lead = Plan(50, rate: 10000);
+        lead.Gestures = HouseGestures.Lead;
+        Realization a = Play(score, lead);
+        // 10 ms per rank: the top chord stays together at 0, the low rank waits 100 samples.
+        Assert.That(Note(a, 60).StartSample, Is.EqualTo(0));
+        Assert.That(Note(a, 67).StartSample, Is.EqualTo(0));
+        Assert.That(Note(a, 38).StartSample, Is.EqualTo(100));
+        var roll = Plan(100, rate: 10000);
+        roll.Gestures = HouseGestures.Roll;
+        Realization b = Play(score, roll);
+        // Lead off: the low rank is not delayed; roll spreads the top chord.
+        Assert.That(Note(b, 38).StartSample, Is.EqualTo(0));
+        Assert.That(Note(b, 60).StartSample, Is.EqualTo(0));
+        Assert.That(Note(b, 67).StartSample, Is.GreaterThan(0));
+    }
+
+    [Test]
     public void Phrase_Dynamics_And_Accent_Scale_Velocity()
     {
         var score = Meter();
@@ -1355,6 +1441,19 @@ public class ConductorTests
         foreach (ScheduledNote n in conductor.Scheduled())
             if (n.Pitch == 64) count++;
         Assert.That(count, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Conductor_Carries_Gestures()
+    {
+        var plan = new PerformancePlan(1, 0, 100, 1000);
+        plan.Gestures = HouseGestures.Roll;
+        var rotation = new Rotation();
+        rotation.Add(Piece("a"));
+        var conductor = new Conductor(rotation, plan);
+        Assert.That(conductor.Plan.Gestures, Is.EqualTo(HouseGestures.Roll));
+        plan.Gestures = HouseGestures.All;
+        Assert.That(conductor.Plan.Gestures, Is.EqualTo(HouseGestures.Roll));
     }
 
     [Test]

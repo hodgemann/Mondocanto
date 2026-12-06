@@ -101,7 +101,11 @@ namespace Mondocanto
             get
             {
                 lock (_gate)
-                    return new PerformancePlan(_plan.Seed, _plan.IntensityLevel, _plan.Expression, _plan.SampleRate);
+                {
+                    var snapshot = new PerformancePlan(_plan.Seed, _plan.IntensityLevel, _plan.Expression, _plan.SampleRate);
+                    snapshot.Gestures = _plan.Gestures;
+                    return snapshot;
+                }
             }
         }
 
@@ -113,6 +117,7 @@ namespace Mondocanto
             Score[] scores = rotation.ToArray();
             for (int i = 0; i < scores.Length; i++) _rotation.Add(CloneScore(scores[i]));
             _plan = new PerformancePlan(plan.Seed, plan.IntensityLevel, plan.Expression, sampleRate);
+            _plan.Gestures = plan.Gestures;
             StartCurrent();
         }
 

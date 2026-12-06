@@ -6,6 +6,24 @@ using System.Collections.Generic;
 
 namespace Mondocanto
 {
+    /// <summary>
+    /// Which house gestures a performance applies. Written marks (tempo, pedal, phrase dynamics,
+    /// articulation) are the page and always apply; these are the interpretive gestures that
+    /// expression scales. The default is All. Isolating one gesture is for listening comparisons.
+    /// </summary>
+    [Flags]
+    public enum HouseGestures
+    {
+        None = 0,
+        Rubato = 1,
+        Roll = 2,
+        Lead = 4,
+        Voicing = 8,
+        Tenuto = 16,
+        Agogic = 32,
+        All = Rubato | Roll | Lead | Voicing | Tenuto | Agogic,
+    }
+
     /// <summary>How to read a score. Expression 0 is the page. Intensity chooses which voices enter.</summary>
     public sealed class PerformancePlan
     {
@@ -13,6 +31,8 @@ namespace Mondocanto
         public int IntensityLevel;
         public int Expression;
         public int SampleRate;
+        /// <summary>Which interpretive gestures apply. Part of the determinism key.</summary>
+        public HouseGestures Gestures = HouseGestures.All;
 
         public PerformancePlan(int seed, int intensityLevel, int expression, int sampleRate)
         {
@@ -46,9 +66,9 @@ namespace Mondocanto
     }
 
     /// <summary>
-    /// Turns a score and a plan into note times. The same score, seed, expression, intensity and sample rate
-    /// always produce the same samples. Content problems are reported in <paramref name="issues"/> and produce
-    /// an empty realization. They are not thrown.
+    /// Turns a score and a plan into note times. The same score, seed, expression, intensity, sample rate
+    /// and gesture set always produce the same samples. Content problems are reported in <paramref name="issues"/>
+    /// and produce an empty realization. They are not thrown.
     /// </summary>
     public static class Performer
     {
@@ -210,7 +230,8 @@ namespace Mondocanto
                 int dynamic = DynamicAt(phrases, note.Start);
                 long velocity = (long)note.Velocity * dynamic / 1000L;
                 if (notes[note.Index].Articulation == Articulation.Accent) velocity = velocity * 115L / 100L;
-                if (notes[note.Index].Articulation == Articulation.Tenuto && plan.Expression > 0)
+                if (notes[note.Index].Articulation == Articulation.Tenuto && plan.Expression > 0
+                    && (plan.Gestures & HouseGestures.Tenuto) != 0)
                 {
                     long lift = (HouseStyle.TenutoVelocityPerMille - 1000L) * plan.Expression * response / 100L / 1000L;
                     System.Numerics.BigInteger wide = (System.Numerics.BigInteger)velocity * (1000L + lift) / 1000L;
@@ -298,7 +319,8 @@ namespace Mondocanto
                 for (int tick = 0; tick < ticks; tick++)
                 {
                     tickSample[tick] = samples;
-                    long stretch = StretchAt(phrases, gain, response, plan.Expression, tick);
+                    long stretch = (plan.Gestures & HouseGestures.Rubato) != 0
+                        ? StretchAt(phrases, gain, response, plan.Expression, tick) : 1000;
                     int tempo = TempoPerMilleAt(tempos, tick);
                     long numer;
                     if (tempo == 1000)
@@ -331,14 +353,17 @@ namespace Mondocanto
             }
             tickSample[ticks] = samples;
 
-            long roll;
-            if (!TryChordRoll(plan.Expression, plan.SampleRate, response, out roll))
+            long roll = 0;
+            if ((plan.Gestures & HouseGestures.Roll) != 0
+                && !TryChordRoll(plan.Expression, plan.SampleRate, response, out roll))
             {
                 issues.Add("music.tempo: the chord roll does not fit in 64-bit sample time");
                 return new Realization();
             }
-            long leadPerRank = (long)((System.Numerics.BigInteger)plan.Expression * plan.SampleRate
-                * HouseStyle.MelodyLeadMsAtExpression100 / 100 / 1000 * response / 1000);
+            long leadPerRank = (plan.Gestures & HouseGestures.Lead) != 0
+                ? (long)((System.Numerics.BigInteger)plan.Expression * plan.SampleRate
+                    * HouseStyle.MelodyLeadMsAtExpression100 / 100 / 1000 * response / 1000)
+                : 0;
 
             work.Sort(delegate (Work a, Work b)
             {
@@ -441,7 +466,7 @@ namespace Mondocanto
                 int pianoCount = 0;
                 for (int i = group; i < groupEnd; i++)
                     if (work[i].Timbre == Timbre.Piano) pianoCount++;
-                if (pianoCount >= 2 && plan.Expression > 0)
+                if (pianoCount >= 2 && plan.Expression > 0 && (plan.Gestures & HouseGestures.Voicing) != 0)
                 {
                     long topLift = (HouseStyle.VoicingTopPerMille - 1000L) * plan.Expression * response / 100L / 1000L;
                     long innerCut = (HouseStyle.VoicingInnerPerMille - 1000L) * plan.Expression * response / 100L / 1000L;
@@ -463,7 +488,7 @@ namespace Mondocanto
             // truncates to nothing on short notes. The finger or bow holds past the written
             // release, so the tail overlaps the next onset; a same-pitch restrike still damps
             // below. A pedaled note is governed by its ring, not by the finger, so it is left alone.
-            if (plan.Expression > 0)
+            if (plan.Expression > 0 && (plan.Gestures & HouseGestures.Agogic) != 0)
             {
                 for (int i = 0; i < realized.Length; i++)
                 {
