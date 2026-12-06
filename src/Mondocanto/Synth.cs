@@ -24,9 +24,13 @@ namespace Mondocanto
             return 440.0 * Math.Pow(2.0, (pitch - 69) / 12.0);
         }
 
-        /// <summary>Adds one note into <paramref name="dst"/> at <paramref name="offset"/> for <paramref name="frames"/> frames.</summary>
+        /// <summary>
+        /// Adds one note into <paramref name="dst"/> at <paramref name="offset"/> for <paramref name="frames"/> frames.
+        /// <paramref name="decayEnd"/> is where the decay curve ends; a damped pedal note keeps its long
+        /// decay past its sounding end. A negative value means the sounding end.
+        /// </summary>
         public static void Add(Timbre timbre, int pitch, int velocity, long start, long end, int sampleRate,
-            long cursor, int frames, float[]? dst, int offset)
+            long cursor, int frames, float[]? dst, int offset, long decayEnd = -1)
         {
             if (velocity <= 0 || sampleRate <= 0 || dst == null || frames <= 0) return;
             if (offset < 0 || frames > dst.Length - offset)
@@ -38,23 +42,31 @@ namespace Mondocanto
             if (overlapEnd <= overlapStart) return;
             double dur = ((double)end - (double)start) / sampleRate;
             if (dur <= 0) dur = 1.0 / sampleRate;
+            long ring = decayEnd < 0 ? end : decayEnd;
+            double decay = ((double)ring - (double)start) / sampleRate;
+            if (decay < dur) decay = dur;
             double gain = velocity / 127.0 * HouseStyle.VoiceGain;
             double freq = Frequency(pitch);
             for (long sample = overlapStart; sample < overlapEnd; sample++)
             {
                 double t = ((double)sample - (double)start) / sampleRate;
-                dst[offset + (int)(sample - from)] += (float)(gain * Wave(timbre, freq, t, dur));
+                dst[offset + (int)(sample - from)] += (float)(gain * Wave(timbre, freq, t, dur, decay));
             }
         }
 
         public static double Wave(Timbre timbre, double freq, double t, double duration)
+        {
+            return Wave(timbre, freq, t, duration, duration);
+        }
+
+        public static double Wave(Timbre timbre, double freq, double t, double duration, double decay)
         {
             switch (timbre)
             {
                 case Timbre.Strings: return Strings(freq, t, duration);
                 case Timbre.Horn: return Horn(freq, t, duration);
                 case Timbre.Bell: return Bell(freq, t, duration);
-                default: return Piano(freq, t, duration);
+                default: return Piano(freq, t, duration, decay);
             }
         }
 
@@ -66,18 +78,20 @@ namespace Mondocanto
             return release < 0 ? 0 : release;
         }
 
-        private static double Piano(double freq, double t, double duration)
+        private static double Piano(double freq, double t, double duration, double decay)
         {
             double attack = t < 0.004 ? t / 0.004 : 1.0;
             double release = ReleaseEnvelope(t, duration, 0.015);
-            double body = Math.Exp(-3.0 * t / Math.Max(duration, 0.05));
+            // The body and partials decay over the pedaled ring, not the sounding span: a damper
+            // fall stops the note without rewriting the decay that already happened.
+            double body = Math.Exp(-3.0 * t / Math.Max(decay, 0.05));
             double sum = 0;
             double weight = 0;
             for (int h = 1; h <= PianoAmp.Length; h++)
             {
                 double inharm = 1.0 + 0.00015 * h * h;
-                double decay = Math.Exp(-h * 1.4 * t / Math.Max(duration, 0.05));
-                sum += PianoAmp[h - 1] * decay * Math.Sin(2.0 * Math.PI * freq * h * inharm * t);
+                double partial = Math.Exp(-h * 1.4 * t / Math.Max(decay, 0.05));
+                sum += PianoAmp[h - 1] * partial * Math.Sin(2.0 * Math.PI * freq * h * inharm * t);
                 weight += PianoAmp[h - 1];
             }
             return attack * release * body * sum / weight;

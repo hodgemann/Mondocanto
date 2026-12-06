@@ -16,6 +16,7 @@ namespace Mondocanto
         public long Tick;
         public long StartSample;
         public long EndSample;
+        public long DecayEndSample;
     }
 
     /// <summary>The pieces in playback order. Removing an id drops every copy of it. Skip wraps.</summary>
@@ -330,7 +331,23 @@ namespace Mondocanto
                 if (old.Tick >= barTick) continue;
                 if (old.StartSample < barAt)
                 {
-                    if (old.EndSample > barAt) kept.Add(old);
+                    if (old.EndSample > barAt)
+                    {
+                        // A note already sounding keeps its attack, but its end follows the new
+                        // reading: a damped pedal note must meet its restrike on the new tempo map.
+                        ScheduledNote joined = old;
+                        for (int n = 0; n < made.Notes.Length; n++)
+                        {
+                            if (made.Notes[n].Index != old.Index) continue;
+                            long newEnd = made.Notes[n].EndSample + shift;
+                            long newDecay = made.Notes[n].DecayEndSample + shift;
+                            // An end exactly on the bar is "stop now", not a retroactive cut.
+                            if (newEnd >= barAt) joined.EndSample = newEnd;
+                            if (newDecay >= barAt) joined.DecayEndSample = newDecay;
+                            break;
+                        }
+                        kept.Add(joined);
+                    }
                     continue;
                 }
                 // Written before the bar, but the old roll has not sounded it yet.
@@ -402,7 +419,7 @@ namespace Mondocanto
                 // scheduled after a note on a later tick. Skip this note and keep going.
                 if (note.StartSample >= to || note.EndSample <= cursor) continue;
                 Synth.Add(note.Timbre, note.Pitch, note.Velocity, note.StartSample, note.EndSample,
-                    _plan.SampleRate, cursor, chunk, _mono, offset);
+                    _plan.SampleRate, cursor, chunk, _mono, offset, note.DecayEndSample);
             }
         }
 
@@ -460,6 +477,14 @@ namespace Mondocanto
                         ToPerMille = t.ToPerMille,
                     };
             }
+            PedalMark[] sourcePedals = source.Pedals ?? Array.Empty<PedalMark>();
+            var pedals = new PedalMark[sourcePedals.Length];
+            for (int i = 0; i < sourcePedals.Length; i++)
+            {
+                PedalMark p = sourcePedals[i];
+                if (p != null)
+                    pedals[i] = new PedalMark { Start = p.Start, End = p.End, Voice = p.Voice };
+            }
             return new Score
             {
                 Id = source.Id,
@@ -472,6 +497,7 @@ namespace Mondocanto
                 Notes = notes,
                 Phrases = phrases,
                 TempoMarks = tempos,
+                Pedals = pedals,
             };
         }
 
@@ -498,6 +524,10 @@ namespace Mondocanto
 
         private static ScheduledNote FromRealization(RealizedNote note, long shift)
         {
+            // A wrapped decay end would read as Synth's "use the sounding end" sentinel and
+            // silently drop the ring; keep it positive.
+            long decayEnd = note.DecayEndSample + shift;
+            if (decayEnd < 0) decayEnd = long.MaxValue;
             return new ScheduledNote
             {
                 Index = note.Index,
@@ -508,6 +538,7 @@ namespace Mondocanto
                 Tick = note.Tick,
                 StartSample = note.StartSample + shift,
                 EndSample = note.EndSample + shift,
+                DecayEndSample = decayEnd,
             };
         }
     }

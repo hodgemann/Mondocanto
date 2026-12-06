@@ -54,6 +54,20 @@ namespace Mondocanto
     }
 
     /// <summary>
+    /// A sustain pedal for piano voices. A piano note whose written release falls inside the
+    /// window rings until the pedal's End (the latest End of any covering pedal); a note that
+    /// ended before the pedal stays silent. A restrike of the same pitch damps the previous
+    /// note at the new attack. <see cref="Voice"/> is a voice index, or -1 for every piano voice.
+    /// End may pass the written length: the ring is part of the performance.
+    /// </summary>
+    public sealed class PedalMark
+    {
+        public long Start;
+        public long End;
+        public int Voice = -1;
+    }
+
+    /// <summary>
     /// A written tempo change, in parts per thousand of the written tempo. 1000 is as written,
     /// 500 is half speed, 2000 is twice as fast. It ramps linearly from Start to End. It is part
     /// of the page, so it applies at every expression, including 0. Overlapping marks follow the
@@ -83,5 +97,6 @@ namespace Mondocanto
         public ScoreNote[] Notes = Array.Empty<ScoreNote>();
         public PhraseMark[] Phrases = Array.Empty<PhraseMark>();
         public TempoMark[] TempoMarks = Array.Empty<TempoMark>();
+        public PedalMark[] Pedals = Array.Empty<PedalMark>();
     }
 }

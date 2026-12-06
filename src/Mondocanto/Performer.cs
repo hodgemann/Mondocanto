@@ -33,6 +33,8 @@ namespace Mondocanto
         public long Tick;
         public long StartSample;
         public long EndSample;
+        /// <summary>Where the decay curve ends. A damped note keeps its pedaled decay past EndSample.</summary>
+        public long DecayEndSample;
     }
 
     /// <summary>One performance of a score, in sample indexes measured from the start of the piece.</summary>
@@ -138,6 +140,19 @@ namespace Mondocanto
                     issues.Add("music.tempo: tempo mark " + i + " per-mille must be positive");
                 if (mark.End > end) end = mark.End;
             }
+            PedalMark[] pedals = score.Pedals ?? Array.Empty<PedalMark>();
+            for (int i = 0; i < pedals.Length; i++)
+            {
+                PedalMark pedal = pedals[i];
+                if (pedal == null) { issues.Add("music.pedal: pedal " + i + " is missing"); continue; }
+                if (pedal.Start < 0 || pedal.End <= pedal.Start)
+                    issues.Add("music.pedal: pedal " + i + " needs a positive span");
+                if (pedal.Voice < -1 || pedal.Voice >= voices.Length)
+                    issues.Add("music.pedal: pedal " + i + " names a voice that is not in the score");
+                else if (pedal.Voice >= 0 && (voices[pedal.Voice] == null || voices[pedal.Voice].Timbre != Timbre.Piano))
+                    issues.Add("music.pedal: pedal " + i + " needs a piano voice");
+                if (pedal.End > end) end = pedal.End;
+            }
             if (score.LengthTicks > 0) nominal = score.LengthTicks;
             else if (end > 0) nominal = end;
             else if (score.Divisions > 0 && score.BeatsPerBar > 0) nominal = (long)score.Divisions * score.BeatsPerBar;
@@ -157,6 +172,7 @@ namespace Mondocanto
             ScoreNote[] notes = score.Notes ?? Array.Empty<ScoreNote>();
             PhraseMark[] phrases = score.Phrases ?? Array.Empty<PhraseMark>();
             TempoMark[] tempos = score.TempoMarks ?? Array.Empty<TempoMark>();
+            PedalMark[] pedals = score.Pedals ?? Array.Empty<PedalMark>();
             var work = new List<Work>();
             for (int i = 0; i < notes.Length; i++)
             {
@@ -211,6 +227,30 @@ namespace Mondocanto
                 note.Duration = duration;
                 note.Velocity = (int)velocity;
                 work[i] = note;
+            }
+
+            // The pedal replaces the sounding end after articulation: a staccato or legato release
+            // inside the window still rings. The written release decides coverage, not the halved
+            // or extended one. A restrike damps later, in sample time.
+            for (int i = 0; i < work.Count; i++)
+            {
+                Work note = work[i];
+                if (note.Timbre != Timbre.Piano) continue;
+                ScoreNote written = notes[note.Index];
+                long release = written.Start + written.Duration;
+                long ring = note.Duration > long.MaxValue - note.Start ? long.MaxValue : note.Start + note.Duration;
+                for (int p = 0; p < pedals.Length; p++)
+                {
+                    PedalMark pedal = pedals[p];
+                    if (pedal == null || pedal.Start > release || release >= pedal.End) continue;
+                    if (pedal.Voice >= 0 && pedal.Voice != note.Voice) continue;
+                    if (pedal.End > ring) ring = pedal.End;
+                }
+                if (ring > note.Start && ring - note.Start > note.Duration)
+                {
+                    note.Duration = ring - note.Start;
+                    work[i] = note;
+                }
             }
 
             long maxTick = nominal;
@@ -331,10 +371,12 @@ namespace Mondocanto
                     }
                     long startSample;
                     long endSample;
+                    long decayEndSample;
                     try
                     {
                         startSample = checked(tickSample[(int)startTick] + delay);
                         endSample = checked(tickSample[(int)endTick] + delay);
+                        decayEndSample = endSample;
                         if (endSample <= startSample) endSample = checked(startSample + 1);
                     }
                     catch (OverflowException)
@@ -352,9 +394,25 @@ namespace Mondocanto
                         Tick = note.Start,
                         StartSample = startSample,
                         EndSample = endSample,
+                        DecayEndSample = decayEndSample,
                     };
                 }
                 group = groupEnd;
+            }
+
+            // A restrike damps the previous piano note of the same pitch: the sounding end moves
+            // to the new attack while the decay curve keeps its pedaled length.
+            for (int i = 0; i < realized.Length; i++)
+            {
+                if (realized[i].Timbre != Timbre.Piano) continue;
+                long next = long.MaxValue;
+                for (int j = 0; j < realized.Length; j++)
+                {
+                    if (j == i || realized[j].Timbre != Timbre.Piano || realized[j].Pitch != realized[i].Pitch) continue;
+                    if (realized[j].StartSample > realized[i].StartSample && realized[j].StartSample < next)
+                        next = realized[j].StartSample;
+                }
+                if (next < realized[i].EndSample) realized[i].EndSample = next;
             }
 
             long barTicks = (long)score.BeatsPerBar * score.Divisions;

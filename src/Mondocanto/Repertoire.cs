@@ -38,7 +38,8 @@ namespace Mondocanto
                 LengthTicks = 128,
                 Voices = new[]
                 {
-                    new Voice { Id = "piano", Timbre = Timbre.Piano, EnterAtLevel = 0 },
+                    new Voice { Id = "piano-bass", Timbre = Timbre.Piano, EnterAtLevel = 0 },
+                    new Voice { Id = "piano-melody", Timbre = Timbre.Piano, EnterAtLevel = 0 },
                     new Voice { Id = "strings", Timbre = Timbre.Strings, EnterAtLevel = 1 },
                     new Voice { Id = "horn", Timbre = Timbre.Horn, EnterAtLevel = 2 },
                     new Voice { Id = "bell", Timbre = Timbre.Bell, EnterAtLevel = 3 },
@@ -48,6 +49,11 @@ namespace Mondocanto
                     new PhraseMark { Start = 0, End = 64, DynamicFromPerMille = 850, DynamicToPerMille = 1000 },
                     new PhraseMark { Start = 64, End = 128, DynamicFromPerMille = 1000, DynamicToPerMille = 1200 },
                 },
+                // The bass rings under the whole prelude; each restrike damps the same string.
+                Pedals = new[]
+                {
+                    new PedalMark { Start = 0, End = 128, Voice = 0 },
+                },
             };
             var notes = new System.Collections.Generic.List<ScoreNote>();
             for (int bar = 0; bar < 8; bar++)
@@ -55,39 +61,39 @@ namespace Mondocanto
                 long at = bar * 16L;
                 notes.Add(N(0, 38, at, 8, 72, Articulation.Tenuto));       // D2
                 notes.Add(N(0, 45, at + 8, 8, 68, Articulation.Tenuto));   // A2
-                notes.Add(N(1, 50, at, 16, 52, Articulation.Legato));      // D3
-                notes.Add(N(1, 57, at, 16, 48, Articulation.Legato));      // A3
+                notes.Add(N(2, 50, at, 16, 52, Articulation.Legato));      // D3
+                notes.Add(N(2, 57, at, 16, 48, Articulation.Legato));      // A3
             }
             // Piano melody, D natural minor.
-            notes.Add(N(0, 62, 0, 8, 84, Articulation.Legato));            // D4
-            notes.Add(N(0, 65, 8, 8, 80, Articulation.Legato));            // F4
-            notes.Add(N(0, 69, 16, 8, 86, Articulation.Legato));           // A4
-            notes.Add(N(0, 65, 24, 8, 78, Articulation.Legato));           // F4
-            notes.Add(N(0, 64, 32, 8, 82, Articulation.Tenuto));           // E4
-            notes.Add(N(0, 62, 40, 8, 76, Articulation.Legato));           // D4
-            notes.Add(N(0, 60, 48, 16, 74, Articulation.Tenuto));          // C4
-            notes.Add(N(0, 69, 64, 4, 90, Articulation.Accent));           // A4
-            notes.Add(N(0, 70, 68, 4, 88, Articulation.Legato));           // Bb4
-            notes.Add(N(0, 69, 72, 8, 84, Articulation.Tenuto));           // A4
-            notes.Add(N(0, 67, 80, 8, 80, Articulation.Legato));           // G4
-            notes.Add(N(0, 65, 88, 8, 78, Articulation.Legato));           // F4
-            notes.Add(N(0, 64, 96, 4, 86, Articulation.Accent));           // E4
-            notes.Add(N(0, 65, 100, 4, 82, Articulation.Legato));          // F4
-            notes.Add(N(0, 64, 104, 8, 80, Articulation.Tenuto));          // E4
-            notes.Add(N(0, 62, 112, 16, 90, Articulation.Tenuto));         // D4
+            notes.Add(N(1, 62, 0, 8, 84, Articulation.Legato));            // D4
+            notes.Add(N(1, 65, 8, 8, 80, Articulation.Legato));            // F4
+            notes.Add(N(1, 69, 16, 8, 86, Articulation.Legato));           // A4
+            notes.Add(N(1, 65, 24, 8, 78, Articulation.Legato));           // F4
+            notes.Add(N(1, 64, 32, 8, 82, Articulation.Tenuto));           // E4
+            notes.Add(N(1, 62, 40, 8, 76, Articulation.Legato));           // D4
+            notes.Add(N(1, 60, 48, 16, 74, Articulation.Tenuto));          // C4
+            notes.Add(N(1, 69, 64, 4, 90, Articulation.Accent));           // A4
+            notes.Add(N(1, 70, 68, 4, 88, Articulation.Legato));           // Bb4
+            notes.Add(N(1, 69, 72, 8, 84, Articulation.Tenuto));           // A4
+            notes.Add(N(1, 67, 80, 8, 80, Articulation.Legato));           // G4
+            notes.Add(N(1, 65, 88, 8, 78, Articulation.Legato));           // F4
+            notes.Add(N(1, 64, 96, 4, 86, Articulation.Accent));           // E4
+            notes.Add(N(1, 65, 100, 4, 82, Articulation.Legato));          // F4
+            notes.Add(N(1, 64, 104, 8, 80, Articulation.Tenuto));          // E4
+            notes.Add(N(1, 62, 112, 16, 90, Articulation.Tenuto));         // D4
             // Horn, bars 4–7.
-            notes.Add(N(2, 50, 64, 4, 78, Articulation.Tenuto));           // D3
-            notes.Add(N(2, 57, 68, 4, 82, Articulation.Tenuto));           // A3
-            notes.Add(N(2, 62, 72, 8, 86, Articulation.Accent));           // D4
-            notes.Add(N(2, 60, 80, 8, 80, Articulation.Tenuto));           // C4
-            notes.Add(N(2, 57, 88, 8, 76, Articulation.Legato));           // A3
-            notes.Add(N(2, 58, 96, 8, 84, Articulation.Tenuto));           // Bb3
-            notes.Add(N(2, 57, 104, 8, 78, Articulation.Legato));          // A3
-            notes.Add(N(2, 50, 112, 16, 88, Articulation.Tenuto));         // D3
+            notes.Add(N(3, 50, 64, 4, 78, Articulation.Tenuto));           // D3
+            notes.Add(N(3, 57, 68, 4, 82, Articulation.Tenuto));           // A3
+            notes.Add(N(3, 62, 72, 8, 86, Articulation.Accent));           // D4
+            notes.Add(N(3, 60, 80, 8, 80, Articulation.Tenuto));           // C4
+            notes.Add(N(3, 57, 88, 8, 76, Articulation.Legato));           // A3
+            notes.Add(N(3, 58, 96, 8, 84, Articulation.Tenuto));           // Bb3
+            notes.Add(N(3, 57, 104, 8, 78, Articulation.Legato));          // A3
+            notes.Add(N(3, 50, 112, 16, 88, Articulation.Tenuto));         // D3
             // Bells on the last two bars.
-            notes.Add(N(3, 81, 96, 2, 70, Articulation.Staccato));         // A5
-            notes.Add(N(3, 86, 112, 2, 84, Articulation.Staccato));        // D6
-            notes.Add(N(3, 81, 120, 2, 64, Articulation.Staccato));        // A5
+            notes.Add(N(4, 81, 96, 2, 70, Articulation.Staccato));         // A5
+            notes.Add(N(4, 86, 112, 2, 84, Articulation.Staccato));        // D6
+            notes.Add(N(4, 81, 120, 2, 64, Articulation.Staccato));        // A5
             score.Notes = notes.ToArray();
             return score;
         }
@@ -110,10 +116,17 @@ namespace Mondocanto
                 {
                     new PhraseMark { Start = 0, End = 32, DynamicFromPerMille = 1100, DynamicToPerMille = 700 },
                 },
-                // A written ritardando from the F4 onward, so the final chord arrives late.
+                // A written ritardando from the F4 onward, so the final chord arrives late and
+                // the whole ring stays under the rit.
                 TempoMarks = new[]
                 {
-                    new TempoMark { Start = 8, End = 32, FromPerMille = 1000, ToPerMille = 700 },
+                    new TempoMark { Start = 8, End = 40, FromPerMille = 1000, ToPerMille = 700 },
+                },
+                // The final chord rings past the written length. The F4 releases exactly at the
+                // pedal downbeat, so it is caught too: it is the minor third of the D chord.
+                Pedals = new[]
+                {
+                    new PedalMark { Start = 16, End = 40, Voice = 0 },
                 },
             };
             score.Notes = new[]

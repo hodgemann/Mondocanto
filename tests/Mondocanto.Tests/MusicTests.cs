@@ -161,6 +161,213 @@ public class PerformerTests
     }
 
     [Test]
+    public void Pedal_Extends_Piano_Ring_At_Expression_Zero()
+    {
+        var score = Meter();
+        score.LengthTicks = 8;
+        score.Pedals = new[] { new PedalMark { Start = 0, End = 8 } };
+        Realization made = Play(score, Plan(0));
+        RealizedNote first = Note(made, 60);
+        Assert.That(first.EndSample, Is.EqualTo(2000));
+        Assert.That(first.DecayEndSample, Is.EqualTo(2000));
+    }
+
+    [Test]
+    public void Pedal_Voice_Scope_Leaves_Other_Voices_Dry()
+    {
+        var score = new Score
+        {
+            Id = "scope",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 8,
+            Voices = new[]
+            {
+                new Voice { Id = "bass", Timbre = Timbre.Piano },
+                new Voice { Id = "melody", Timbre = Timbre.Piano },
+                new Voice { Id = "strings", Timbre = Timbre.Strings },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 38, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 62, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 2, Pitch = 50, Start = 0, Duration = 4, Velocity = 80 },
+            },
+            Pedals = new[] { new PedalMark { Start = 0, End = 8, Voice = 0 } },
+        };
+        Realization made = Play(score, Plan(0));
+        Assert.That(Note(made, 38).EndSample, Is.EqualTo(2000));
+        Assert.That(Note(made, 62).EndSample, Is.EqualTo(1000));
+        Assert.That(Note(made, 50).EndSample, Is.EqualTo(1000));
+    }
+
+    [Test]
+    public void Restrike_Damps_The_Previous_Piano_Note()
+    {
+        var score = Meter();
+        score.LengthTicks = 8;
+        score.Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 },
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 4, Duration = 4, Velocity = 80 },
+        };
+        score.Pedals = new[] { new PedalMark { Start = 0, End = 8 } };
+        Realization made = Play(score, Plan(0));
+        RealizedNote first = made.Notes[0];
+        RealizedNote second = made.Notes[1];
+        Assert.That(first.EndSample, Is.EqualTo(second.StartSample));
+        Assert.That(first.DecayEndSample, Is.EqualTo(2000));
+        Assert.That(second.EndSample, Is.EqualTo(2000));
+    }
+
+    [Test]
+    public void Staccato_Under_Pedal_Still_Rings()
+    {
+        var score = Meter();
+        score.LengthTicks = 8;
+        score.Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80, Articulation = Articulation.Staccato },
+        };
+        score.Pedals = new[] { new PedalMark { Start = 0, End = 8 } };
+        Realization made = Play(score, Plan(0));
+        Assert.That(Note(made, 60).EndSample, Is.EqualTo(2000));
+    }
+
+    [Test]
+    public void Pedal_Ring_May_Pass_The_Written_Length()
+    {
+        var score = Meter();
+        score.LengthTicks = 4;
+        score.Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 },
+        };
+        score.Pedals = new[] { new PedalMark { Start = 0, End = 8 } };
+        Realization made = Play(score, Plan(0));
+        Assert.That(Note(made, 60).EndSample, Is.EqualTo(2000));
+        Assert.That(made.LengthSamples, Is.EqualTo(2000));
+    }
+
+    [Test]
+    public void Staccato_Coverage_Uses_The_Written_Release()
+    {
+        var score = Meter();
+        score.LengthTicks = 12;
+        score.Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 8, Velocity = 80, Articulation = Articulation.Staccato },
+        };
+        // The halved release (tick 4) is outside the window; the written release (tick 8) is inside.
+        score.Pedals = new[] { new PedalMark { Start = 6, End = 12 } };
+        Realization made = Play(score, Plan(0));
+        Assert.That(Note(made, 60).EndSample, Is.EqualTo(3000));
+    }
+
+    [Test]
+    public void Legato_Under_Pedal_Rings_Past_The_Next_Onset()
+    {
+        var score = Meter();
+        score.LengthTicks = 8;
+        score.Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80, Articulation = Articulation.Legato },
+            new ScoreNote { Voice = 0, Pitch = 64, Start = 4, Duration = 4, Velocity = 80 },
+        };
+        score.Pedals = new[] { new PedalMark { Start = 0, End = 8 } };
+        Realization made = Play(score, Plan(0));
+        Assert.That(Note(made, 60).EndSample, Is.EqualTo(2000));
+    }
+
+    [Test]
+    public void A_Dry_Same_Pitch_Overlap_Is_Damped()
+    {
+        var score = Meter();
+        score.LengthTicks = 8;
+        score.Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 8, Velocity = 80 },
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 4, Duration = 4, Velocity = 80 },
+        };
+        Realization made = Play(score, Plan(0));
+        Assert.That(made.Notes[0].EndSample, Is.EqualTo(made.Notes[1].StartSample));
+        Assert.That(made.Notes[0].DecayEndSample, Is.EqualTo(2000));
+    }
+
+    [Test]
+    public void An_Equal_Start_Unison_Is_Not_Damped()
+    {
+        var score = new Score
+        {
+            Id = "unison",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 8,
+            Voices = new[]
+            {
+                new Voice { Id = "a", Timbre = Timbre.Piano },
+                new Voice { Id = "b", Timbre = Timbre.Piano },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 },
+            },
+            Pedals = new[] { new PedalMark { Start = 0, End = 8 } },
+        };
+        Realization made = Play(score, Plan(0));
+        Assert.That(made.Notes[0].EndSample, Is.EqualTo(2000));
+        Assert.That(made.Notes[1].EndSample, Is.EqualTo(2000));
+    }
+
+    [Test]
+    public void Pedal_Coverage_Is_Half_Open()
+    {
+        var score = Meter();
+        score.LengthTicks = 12;
+        score.Notes = new[]
+        {
+            // Written release 4 sits on the downbeat: caught, rings to 8.
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 },
+            // Written release 8 sits on the up: dry. Staccato makes the difference observable.
+            new ScoreNote { Voice = 0, Pitch = 64, Start = 0, Duration = 8, Velocity = 80, Articulation = Articulation.Staccato },
+        };
+        score.Pedals = new[] { new PedalMark { Start = 4, End = 8 } };
+        Realization made = Play(score, Plan(0));
+        Assert.That(Note(made, 60).EndSample, Is.EqualTo(2000));
+        Assert.That(Note(made, 64).EndSample, Is.EqualTo(1000));
+    }
+
+    [Test]
+    public void Bad_Pedals_Are_Diagnostics()
+    {
+        var issues = new List<string>();
+        var score = Meter();
+        score.Pedals = new[] { new PedalMark { Start = 0, End = 8, Voice = 5 } };
+        Realization made = Performer.Realize(score, Plan(0), issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("music.pedal"));
+        Assert.That(made.Notes, Is.Empty);
+
+        issues.Clear();
+        score = Meter();
+        score.Pedals = new[] { new PedalMark { Start = 4, End = 4 } };
+        made = Performer.Realize(score, Plan(0), issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("music.pedal"));
+        Assert.That(made.Notes, Is.Empty);
+
+        issues.Clear();
+        score = Meter();
+        score.Voices = new[] { new Voice { Id = "s", Timbre = Timbre.Strings } };
+        score.Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 } };
+        score.Pedals = new[] { new PedalMark { Start = 0, End = 8, Voice = 0 } };
+        made = Performer.Realize(score, Plan(0), issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("music.pedal"));
+        Assert.That(made.Notes, Is.Empty);
+    }
+
+    [Test]
     public void Phrase_Dynamics_And_Accent_Scale_Velocity()
     {
         var score = Meter();
@@ -628,6 +835,88 @@ public class ConductorTests
     }
 
     [Test]
+    public void Conductor_Clones_Pedals()
+    {
+        Score score = Piece("pedal");
+        score.LengthTicks = 8;
+        score.Pedals = new[] { new PedalMark { Start = 0, End = 8 } };
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1000));
+        conductor.Mix(new float[100], 1, 1f);
+        score.Pedals[0].End = 4;
+        conductor.Skip();
+        // 60 bpm, 1 division, rate 1000: the clone still rings to tick 8, not the mutated tick 4.
+        ScheduledNote note = conductor.Scheduled()[0];
+        Assert.That(note.EndSample - note.StartSample, Is.EqualTo(8000));
+    }
+
+    [Test]
+    public void Intensity_Change_Joins_A_Damped_End_To_Its_Restrike()
+    {
+        var score = new Score
+        {
+            Id = "join",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 8,
+            Voices = new[]
+            {
+                new Voice { Id = "p", Timbre = Timbre.Piano, EnterAtLevel = 0 },
+                new Voice { Id = "bell", Timbre = Timbre.Bell, EnterAtLevel = 1 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 1, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 5, Duration = 2, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 84, Start = 0, Duration = 1, Velocity = 80 },
+            },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 8 } },
+            Pedals = new[] { new PedalMark { Start = 0, End = 8 } },
+        };
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 1000));
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(1);
+        conductor.Mix(new float[4000], 1, 1f);
+        var piano = new List<ScheduledNote>();
+        foreach (ScheduledNote note in conductor.Scheduled())
+            if (note.Pitch == 60) piano.Add(note);
+        Assert.That(piano.Count, Is.EqualTo(2));
+        piano.Sort(delegate (ScheduledNote a, ScheduledNote b) { return a.StartSample.CompareTo(b.StartSample); });
+        // The held attack was damped by the restrike; after the bar-line re-reading the two
+        // must meet on the same sample even though the tempo map changed with the intensity.
+        Assert.That(piano[0].EndSample, Is.EqualTo(piano[1].StartSample));
+        Assert.That(piano[0].DecayEndSample, Is.GreaterThan(piano[0].EndSample));
+    }
+
+    [Test]
+    public void A_Pedaled_Roll_Mixes_The_Same_In_Chunks()
+    {
+        var score = new Score
+        {
+            Id = "pedal-roll",
+            Divisions = 480,
+            BeatsPerBar = 4,
+            TempoBpm = 120,
+            LengthTicks = 960,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 480, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 0, Duration = 480, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 480, Duration = 480, Velocity = 80 },
+            },
+            Pedals = new[] { new PedalMark { Start = 0, End = 960 } },
+        };
+        float[] whole = Render(score, 4000, 4000);
+        float[] chunked = Render(score, 4000, 100);
+        Assert.That(chunked, Is.EqualTo(whole));
+    }
+
+    [Test]
     public void Conductor_Mix_Validates_Channels_Buffer_And_Volume()
     {
         var rotation = new Rotation();
@@ -779,6 +1068,34 @@ public class SynthTests
             peak = Math.Max(peak, Math.Abs(sample));
         }
         Assert.That(peak, Is.GreaterThan(0.01f));
+    }
+
+    [Test]
+    public void A_Damper_Fall_Does_Not_Rewrite_The_Decay()
+    {
+        var damped = new float[2000];
+        var ringing = new float[4000];
+        Synth.Add(Timbre.Piano, 60, 100, 0, 2000, 8000, 0, 2000, damped, 0, 4000);
+        Synth.Add(Timbre.Piano, 60, 100, 0, 4000, 8000, 0, 4000, ringing, 0, 4000);
+        // The last 15 ms of the damped span is the damper fall; before that the samples agree.
+        for (int i = 0; i < 1800; i++)
+            Assert.That(damped[i], Is.EqualTo(ringing[i]));
+        Assert.That(damped[1999], Is.Not.EqualTo(ringing[1999]));
+    }
+
+    [Test]
+    public void Piano_Decay_Follows_The_Ring_Not_The_Sounding_End()
+    {
+        Assert.That(Synth.Wave(Timbre.Piano, 440, 0.1, 0.25, 0.5),
+            Is.EqualTo(Synth.Wave(Timbre.Piano, 440, 0.1, 0.5, 0.5)));
+        double dryPeak = 0, wetPeak = 0;
+        for (int i = 800; i < 1600; i++)
+        {
+            double t = i / 8000.0;
+            dryPeak = Math.Max(dryPeak, Math.Abs(Synth.Wave(Timbre.Piano, 440, t, 0.25)));
+            wetPeak = Math.Max(wetPeak, Math.Abs(Synth.Wave(Timbre.Piano, 440, t, 0.5)));
+        }
+        Assert.That(wetPeak, Is.GreaterThan(dryPeak));
     }
 
     [Test]
