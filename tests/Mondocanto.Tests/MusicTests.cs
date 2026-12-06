@@ -4133,7 +4133,88 @@ public class BarCueTests
         // Every piece cuts to nothing at the origin: the no-progress guard ends the call in silence.
         conductor.Mix(new float[8], 1, 1f);
         Assert.That(conductor.Position, Is.EqualTo(0));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(0), "no candidate played, so no bar is begun");
         Assert.That(conductor.IssuesSeen(), Is.Empty);
+    }
+
+    [Test]
+    public void A_Cue_On_A_Coincident_Bar_Does_Not_Erase_The_Host_Override()
+    {
+        var rotation = new Rotation();
+        var a = OneBarPerSample(); a.Id = "a";
+        rotation.Add(a);
+        rotation.Add(OriginCut());
+        var c = OneBarPerSample(); c.Id = "c";
+        rotation.Add(c);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (1L, 2), (2L, 0) });
+        conductor.SetIntensity(3);
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo("origincut"));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(3));
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.CurrentId, Is.EqualTo("c"));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(3), "the cue cut did not erase the host's level");
+    }
+
+    [Test]
+    public void A_Host_Change_On_An_Origin_Cut_Piece_Survives_Its_Cue()
+    {
+        var rotation = new Rotation();
+        rotation.Add(OriginCut());
+        var next = OneBarPerSample(); next.Id = "next";
+        rotation.Add(next);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 2, 0, 1), new[] { (1L, 2), (2L, 0) });
+        conductor.SetIntensity(3);
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.CurrentId, Is.EqualTo("next"));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(3), "the host's level survives the cue cut");
+    }
+
+    [Test]
+    public void An_Override_Survives_Fallback_Silence()
+    {
+        var rotation = new Rotation();
+        var p1 = PedalTooLong(60, 4, new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 } }); p1.Id = "p1";
+        var p2 = PedalTooLong(60, 4, new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 } }); p2.Id = "p2";
+        rotation.Add(p1); rotation.Add(p2);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (1L, 0) });
+        conductor.SetIntensity(3);
+        conductor.Skip();
+        conductor.Mix(new float[4], 1, 1f);
+        conductor.Mix(new float[4], 1, 1f);
+        conductor.SetIntensity(2);
+        conductor.Skip();
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(2), "the newer host request is honored after silence");
+    }
+
+    [Test]
+    public void A_Rollback_On_An_Ending_Line_Hands_On_The_Carry_Level()
+    {
+        var rotation = new Rotation();
+        rotation.Add(PedalTooLong(60, 5, new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 3, Velocity = 80 } }));
+        var next = PedalTooLong(60, 5, new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 3, Velocity = 80 } });
+        next.Id = "next";
+        rotation.Add(next);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (2L, 3), (3L, 3) });
+        conductor.Mix(new float[3], 1, 1f);
+        conductor.SetIntensity(0);
+        conductor.Mix(new float[1], 1, 1f);
+        // The rollback ends the piece on its line, so the carry hands the pre-cue level (0) on.
+        // The next piece takes bar 3's cue (3) and rejects it; its level falls back to the carry.
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(0), "the carry reverts to the pre-cue level");
+    }
+
+    [Test]
+    public void The_Last_Cue_On_A_Recovery_Bar_Wins()
+    {
+        var rotation = new Rotation();
+        rotation.Add(PedalTooLong(60, 5, new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 5, Velocity = 80 } }));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (2L, 3), (3L, 3), (3L, 1), (3L, 3) });
+        conductor.Mix(new float[3], 1, 1f);
+        conductor.SetIntensity(0);
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(2), "the last cue restores the failed reading; bar 3 did not begin");
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(3));
     }
 
     [Test]
