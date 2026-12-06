@@ -109,6 +109,23 @@ public class PerformerTests
     }
 
     [Test]
+    public void A_Length_Past_The_Old_Cap_Is_Playable()
+    {
+        // The only length bound is the int-indexed tempo map: 10_000_001 ticks fits one array.
+        var score = new Score
+        {
+            Id = "past-old-cap",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 10_000_001,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+            Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 } },
+        };
+        Assert.That(Play(score, Plan(0, rate: 1000)).Notes.Length, Is.EqualTo(1));
+    }
+
+    [Test]
     public void Bad_Content_Is_A_Diagnostic()
     {
         var issues = new List<string>();
@@ -159,9 +176,30 @@ public class PerformerTests
             Divisions = 1,
             BeatsPerBar = 4,
             TempoBpm = 60,
-            LengthTicks = 100_000_000,
+            LengthTicks = int.MaxValue,
             Voices = new[] { new Voice { Id = "p" } },
             Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 } },
+        }, Plan(0), issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("does not fit in one array"));
+        Assert.That(made.Notes, Is.Empty);
+
+        issues.Clear();
+        made = Performer.Realize(new Score
+        {
+            Id = "legato-past-array",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = int.MaxValue - 1,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+            Notes = new[]
+            {
+                new ScoreNote
+                {
+                    Voice = 0, Pitch = 60, Start = int.MaxValue - 51L, Duration = 50, Velocity = 80,
+                    Articulation = Articulation.Legato,
+                },
+            },
         }, Plan(0), issues);
         Assert.That(string.Join("\n", issues), Does.Contain("music.length"));
         Assert.That(made.Notes, Is.Empty);

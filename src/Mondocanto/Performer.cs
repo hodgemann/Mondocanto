@@ -50,8 +50,6 @@ namespace Mondocanto
     /// </summary>
     public static class Performer
     {
-        private const int MaxTicks = 10_000_000;
-
         private struct Work
         {
             public int Index;
@@ -133,10 +131,12 @@ namespace Mondocanto
             else if (end > 0) nominal = end;
             else if (score.Divisions > 0 && score.BeatsPerBar > 0) nominal = (long)score.Divisions * score.BeatsPerBar;
             if (nominal < 0) issues.Add("music.score: length overflowed");
-            if (nominal > MaxTicks) issues.Add("music.length: the tick count exceeds the maximum supported length");
+            // The tempo map and bar map are int-indexed arrays: past this a length does not fit
+            // in one array. How much memory that array takes is the caller's choice of length.
+            if (nominal > int.MaxValue - 1) issues.Add("music.length: the tick count does not fit in one array");
             long barTicks = score.Divisions > 0 && score.BeatsPerBar > 0 ? (long)score.Divisions * score.BeatsPerBar : 0;
-            if (barTicks > 0 && nominal / barTicks > MaxTicks)
-                issues.Add("music.length: the bar count exceeds the maximum supported length");
+            if (barTicks > 0 && nominal / barTicks > int.MaxValue - 1)
+                issues.Add("music.length: the bar count does not fit in one array");
             return issues.Count == before;
         }
 
@@ -212,9 +212,9 @@ namespace Mondocanto
                 long end = work[i].Start + work[i].Duration;
                 if (end > maxTick) maxTick = end;
             }
-            if (maxTick > MaxTicks)
+            if (maxTick > int.MaxValue - 1)
             {
-                issues.Add("music.length: the tick count exceeds the maximum supported length");
+                issues.Add("music.length: the tick count does not fit in one array");
                 return new Realization();
             }
 
