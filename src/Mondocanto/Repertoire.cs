@@ -83,12 +83,12 @@ namespace Mondocanto
             notes.Add(N(1, 65, 100, 4, 82, Articulation.Legato));          // F4
             notes.Add(N(1, 64, 104, 8, 80, Articulation.Tenuto));          // E4
             notes.Add(N(1, 62, 112, 16, 90, Articulation.Tenuto));         // D4
-            // Horn, bars 4–7.
+            // Horn, bars 5–8, in two breaths of two bars each.
             notes.Add(N(3, 50, 64, 4, 78, Articulation.Tenuto));           // D3
             notes.Add(N(3, 57, 68, 4, 82, Articulation.Tenuto));           // A3
             notes.Add(N(3, 62, 72, 8, 86, Articulation.Accent));           // D4
             notes.Add(N(3, 60, 80, 8, 80, Articulation.Tenuto));           // C4
-            notes.Add(N(3, 57, 88, 8, 76, Articulation.Legato));           // A3
+            notes.Add(N(3, 57, 88, 7, 76, Articulation.Legato));           // A3, then a breath before bar 7
             notes.Add(N(3, 58, 96, 8, 84, Articulation.Tenuto));           // Bb3
             notes.Add(N(3, 57, 104, 8, 78, Articulation.Legato));          // A3
             notes.Add(N(3, 50, 112, 16, 88, Articulation.Tenuto));         // D3

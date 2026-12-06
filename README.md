@@ -1,4 +1,4 @@
-# Mondocanto 0.5.0
+# Mondocanto 0.6.0
 
 One performer for a written score.
 
@@ -141,6 +141,33 @@ list it is given.
 
 An existing WAV file is left where it is.
 
+### Instruments
+
+`Technique.Check` also reads the page for the other players. Like the hand notices these are
+the page: timed at the written tempo and tempo marks, the same for every plan, every voice at
+every level, and never a reason to stop a performance. Notices come in four groups, each in
+written order: hands, then one horn player, then horn breath, then range.
+
+- **One horn player** (`music.horn`). A horn voice is one player and sounds one note. An onset
+  where a horn voice strikes two notes together, or starts a note while its previous note still
+  sounds (by written ticks; a note that ends on the next attack is done), is one notice naming
+  every note involved. Two horn voices are two players. A strings voice is a section, so a
+  divisi chord like the prelude's open fifths is fine.
+- **One breath** (`music.horn`). A horn line runs from an attack to its furthest release, until
+  a written rest of at least 150 ms; a line that sounds longer than 12 s is one notice naming
+  the note that starts it and the note whose release ends it. A written staccato counts at the half
+  length the performer plays it. A phrase mark alone is no rest. Where a tempo mark's rounding
+  leaves it open, the player gets the benefit: a rest that may be long enough is a breath, and
+  a line is reported only when it is certainly too long. 12 s is a house guideline, not a law
+  of the body: register, dynamic and player change it.
+- **Sounding ranges** (`music.range`). Written as they sound, never transposed: piano A0–C8
+  (MIDI 21–108), strings as a section E1–G7 (28–103, the double bass's E1 to a conservative
+  violin top), horn B1–F5 (35–77). The bell has no range. One notice per note outside.
+
+The shipped Lantern pieces raise none of these. The prelude's horn breathes before bar 7: a
+sixteenth rest after its A3 splits its eight bars into two lines of 6.5 s and 6.7 s, where the
+written legato through bar 7 would have run 13.3 s on one breath.
+
 ## Install
 
 ### Prerequisites
@@ -185,9 +212,9 @@ dotnet test
 
 | Path | Contents |
 | --- | --- |
-| `src/Mondocanto` | score, performer, hands, conductor, synthesizer, WAV writer, repertoire |
+| `src/Mondocanto` | score, performer, hands, technique notices, conductor, synthesizer, WAV writer, repertoire |
 | `src/Mondocanto.Cli` | `mondocanto render` |
-| `tests/Mondocanto.Tests` | performer, conductor, synthesizer, and WAV tests |
+| `tests/Mondocanto.Tests` | performer, conductor, synthesizer, hands, instrument and WAV tests |
 
 ## Licence
 

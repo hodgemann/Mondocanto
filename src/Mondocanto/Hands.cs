@@ -8,35 +8,6 @@ using System.Numerics;
 
 namespace Mondocanto
 {
-    /// <summary>
-    /// Checks a written score against what a player can physically do. The result is a list of
-    /// notices: they describe the page, never block a performance, and do not depend on the
-    /// performance plan. Expression 0 still plays an impossible passage exactly as written; the
-    /// Hands gesture performs it the way a pianist would.
-    /// </summary>
-    public static class Technique
-    {
-        /// <summary>
-        /// Adds one notice per physically impossible event of the page to
-        /// <paramref name="notices"/>: a piano hand that must strike more keys than it has
-        /// fingers, a chord wider than one hand reaches, or a leap the hand cannot travel in the
-        /// written time (measured at the written tempo, without rubato). Returns false, and adds
-        /// nothing, when the score itself is not valid; <see cref="Performer.Realize"/> names
-        /// those problems.
-        /// </summary>
-        public static bool Check(Score? score, IList<string> notices)
-        {
-            if (notices == null) throw new ArgumentNullException(nameof(notices));
-            var issues = new List<string>();
-            long nominal;
-            var page = new PerformancePlan(0, 0, 0, HouseStyle.DefaultSampleRate);
-            if (!Performer.Validate(score, page, issues, out nominal) || score == null) return false;
-            HandPlan plan = HandPlanner.Plan(score);
-            for (int i = 0; i < plan.Notices.Length; i++) notices.Add(plan.Notices[i]);
-            return true;
-        }
-    }
-
     /// <summary>Which hand plays each note of a score, and what the page asks that no hand can do.</summary>
     internal sealed class HandPlan
     {
@@ -53,7 +24,7 @@ namespace Mondocanto
     {
         private const int Left = 0;
         private const int Right = 1;
-        private const long MicrosPerSecond = 1000000L;
+        private const long MicrosPerSecond = PageClock.MicrosPerSecond;
 
         private struct State
         {
@@ -61,15 +32,6 @@ namespace Mondocanto
             public int Low;
             public int High;
             public PageTime Time;
-        }
-
-        /// <summary>A written time: whole microseconds plus a remainder in 1/Denom of a microsecond.</summary>
-        private struct PageTime
-        {
-            /// <summary>How many ticks before this one had their share rounded down.</summary>
-            public long Inexact;
-            public long Micros;
-            public long Remainder;
         }
 
         /// <summary>
@@ -303,44 +265,14 @@ namespace Mondocanto
         /// </summary>
         private static PageTime[]? PageTimes(Score score, ScoreNote[] notes, List<int> piano, List<string> found, out long denom)
         {
-            denom = 1;
             var onsets = new List<long>();
             for (int i = 0; i < piano.Count; i++)
             {
                 long tick = notes[piano[i]].Start;
                 if (onsets.Count == 0 || onsets[onsets.Count - 1] != tick) onsets.Add(tick);
             }
-            var times = new PageTime[onsets.Count];
-            if (onsets.Count == 0) return times;
-            TempoMark[] tempos = score.TempoMarks ?? Array.Empty<TempoMark>();
-            try
-            {
-                denom = checked((long)score.TempoBpm * score.Divisions * 1000L);
-                long micros = 0, remainder = 0, inexact = 0;
-                int next = 0;
-                for (long tick = 0; next < onsets.Count; tick++)
-                {
-                    if (tick == onsets[next]) times[next++] = new PageTime { Inexact = inexact, Micros = micros, Remainder = remainder };
-                    if (next >= onsets.Count) break;
-                    int tempo = Performer.TempoPerMilleAt(tempos, tick);
-                    long numer;
-                    if (tempo == 1000) numer = checked(MicrosPerSecond * 60L * 1000L);
-                    else
-                    {
-                        BigInteger lost;
-                        numer = (long)BigInteger.DivRem((BigInteger)MicrosPerSecond * 60L * 1000L * 1000L, tempo, out lost);
-                        if (!lost.IsZero) inexact++;
-                    }
-                    remainder = checked(remainder + numer);
-                    micros = checked(micros + remainder / denom);
-                    remainder %= denom;
-                }
-            }
-            catch (OverflowException)
-            {
-                found.Add("music.hand: the written time does not fit in 64-bit microseconds; leaps are not checked");
-                return null;
-            }
+            PageTime[]? times = PageClock.Times(score, onsets, out denom);
+            if (times == null) found.Add("music.hand: the written time does not fit in 64-bit microseconds; leaps are not checked");
             return times;
         }
     }

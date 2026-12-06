@@ -126,6 +126,38 @@ namespace Mondocanto
         public const int ReachRollMs = 60;
 
         /// <summary>
+        /// The longest a horn line sounds on one breath, in milliseconds of page time. A house
+        /// guideline, not a law of the body: register, dynamic and player change it. A longer line
+        /// without a rest of <see cref="HornCatchBreathMs"/> is reported.
+        /// </summary>
+        public const int HornBreathMs = 12000;
+
+        /// <summary>The shortest written rest, in milliseconds of page time, in which a horn player catches a breath.</summary>
+        public const int HornCatchBreathMs = 150;
+
+        /// <summary>
+        /// House sounding ranges, in MIDI numbers: written as they sound, never transposed. Piano
+        /// is the 88-key keyboard, A0 to C8. Strings are a section from the double bass's E1 to
+        /// the violins' G7. Horn is B1 to F5. The bell has no range.
+        /// </summary>
+        public const int PianoLowestPitch = 21;
+
+        /// <summary>The piano's highest key, C8.</summary>
+        public const int PianoHighestPitch = 108;
+
+        /// <summary>The strings section's lowest sounding pitch, the double bass's E1.</summary>
+        public const int StringsLowestPitch = 28;
+
+        /// <summary>The strings section's highest house pitch, the violins' G7.</summary>
+        public const int StringsHighestPitch = 103;
+
+        /// <summary>The horn's lowest house sounding pitch, B1.</summary>
+        public const int HornLowestPitch = 35;
+
+        /// <summary>The horn's highest house sounding pitch, F5.</summary>
+        public const int HornHighestPitch = 77;
+
+        /// <summary>
         /// Per-voice mix gain before the bus volume. Several voices sum, then a tanh keeps the
         /// sample in range.
         /// </summary>

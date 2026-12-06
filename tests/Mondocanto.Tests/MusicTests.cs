@@ -2588,3 +2588,174 @@ public class HandTests
         Assert.That(notices[2], Does.Contain("bar 4, tick 104").And.Contain("left hand spans 15"));
     }
 }
+
+public class InstrumentTests
+{
+    // 60 bpm, twenty ticks per quarter: one tick is 50 ms, so twelve seconds is 240 ticks and
+    // the 150 ms catch breath is three ticks.
+    private static Score Band(params ScoreNote[] notes) => new Score
+    {
+        Id = "band",
+        Divisions = 20,
+        BeatsPerBar = 4,
+        TempoBpm = 60,
+        Voices = new[]
+        {
+            new Voice { Id = "horn", Timbre = Timbre.Horn },
+            new Voice { Id = "horn-2", Timbre = Timbre.Horn, EnterAtLevel = 99 },
+            new Voice { Id = "strings", Timbre = Timbre.Strings },
+            new Voice { Id = "piano", Timbre = Timbre.Piano, Hand = PianoHand.Left },
+            new Voice { Id = "bell", Timbre = Timbre.Bell },
+        },
+        Notes = notes,
+    };
+
+    private static ScoreNote At(int voice, int pitch, long start, long duration, Articulation art = Articulation.Sustain)
+        => new ScoreNote { Voice = voice, Pitch = pitch, Start = start, Duration = duration, Velocity = 80, Articulation = art };
+
+    private static List<string> Check(Score score)
+    {
+        var notices = new List<string>();
+        Assert.That(Technique.Check(score, notices), Is.True);
+        return notices;
+    }
+
+    [Test]
+    public void A_Horn_Strikes_One_Note_At_A_Time()
+    {
+        List<string> chord = Check(Band(At(0, 60, 0, 10), At(0, 64, 0, 10)));
+        Assert.That(chord.Single(), Is.EqualTo("music.horn: bar 1, tick 0, notes 0, 1: the horn 'horn' strikes 2 notes at once; one player sounds one note"));
+        // A written unison is two notes too.
+        Assert.That(Check(Band(At(0, 60, 0, 10), At(0, 60, 0, 10))).Single(), Does.Contain("strikes 2 notes at once"));
+        List<string> overlap = Check(Band(At(0, 60, 0, 10), At(0, 62, 9, 10)));
+        Assert.That(overlap.Single(), Is.EqualTo("music.horn: bar 1, tick 9, notes 0, 1: the horn 'horn' starts note 1 while note 0 still sounds; one player sounds one note"));
+        // A note that ends on the next attack is done: the line is one player's.
+        Assert.That(Check(Band(At(0, 60, 0, 10), At(0, 62, 10, 10))), Is.Empty);
+    }
+
+    [Test]
+    public void Horn_Overlap_Reads_The_Written_Order_Not_The_Array_Order()
+    {
+        // Note 0 is written after note 1 in the array but starts later, under note 1's tail.
+        List<string> notices = Check(Band(At(0, 62, 20, 10), At(0, 60, 0, 30), At(0, 64, 20, 10)));
+        Assert.That(notices.Single(), Is.EqualTo("music.horn: bar 1, tick 20, notes 0, 1, 2: the horn 'horn' starts notes 0, 2 while note 1 still sounds; one player sounds one note"));
+    }
+
+    [Test]
+    public void Two_Horns_Are_Two_Players_And_Strings_Are_A_Section()
+    {
+        Assert.That(Check(Band(At(0, 60, 0, 10), At(1, 64, 5, 10), At(2, 50, 0, 10), At(2, 57, 0, 10))), Is.Empty);
+        // The second horn enters only at level 99, but the page still asks it: notices ignore intensity.
+        List<string> both = Check(Band(At(1, 60, 4, 10), At(1, 64, 4, 10), At(0, 60, 4, 10), At(0, 67, 4, 10)));
+        Assert.That(both.Count, Is.EqualTo(2));
+        Assert.That(both[0], Does.Contain("notes 2, 3: the horn 'horn' strikes"));
+        Assert.That(both[1], Does.Contain("notes 0, 1: the horn 'horn-2' strikes"));
+    }
+
+    [Test]
+    public void Each_Instrument_Sounds_Inside_Its_House_Range()
+    {
+        Assert.That(Check(Band(
+            At(0, 35, 0, 1), At(0, 77, 1, 1),
+            At(2, 28, 0, 1), At(2, 103, 1, 1),
+            At(3, 21, 0, 1), At(3, 108, 100, 1),
+            At(4, 0, 0, 1), At(4, 127, 1, 1))), Is.Empty);
+        List<string> notices = Check(Band(
+            At(0, 34, 0, 1), At(0, 78, 1, 1),
+            At(2, 27, 0, 1), At(2, 104, 1, 1),
+            At(3, 20, 0, 1), At(3, 109, 100, 1)));
+        Assert.That(notices.Count, Is.EqualTo(6));
+        Assert.That(notices[0], Is.EqualTo("music.range: bar 1, tick 0, note 0: the horn 'horn' sounds A#1 (MIDI 34), outside the horn's house sounding range B1 to F5 (MIDI 35 to 77)"));
+        Assert.That(notices[1], Does.Contain("note 2: the strings 'strings' sounds D#1 (MIDI 27)").And.Contain("E1 to G7 (MIDI 28 to 103)"));
+        Assert.That(notices[2], Does.Contain("note 4: the piano 'piano' sounds G#0 (MIDI 20)").And.Contain("A0 to C8 (MIDI 21 to 108)"));
+        Assert.That(notices[3], Does.Contain("tick 1, note 1: the horn 'horn' sounds F#5 (MIDI 78)"));
+        Assert.That(notices[4], Does.Contain("note 3: the strings 'strings' sounds G#7 (MIDI 104)"));
+        Assert.That(notices[5], Does.Contain("tick 100, note 5: the piano 'piano' sounds C#8 (MIDI 109)"));
+    }
+
+    [Test]
+    public void A_Horn_Line_Lasts_One_Breath()
+    {
+        Assert.That(Check(Band(At(0, 60, 0, 240))), Is.Empty);
+        Assert.That(Check(Band(At(0, 60, 0, 241))).Single(),
+            Is.EqualTo("music.horn: bar 1, tick 0, note 0: the horn 'horn' plays 12.050 s without a rest of 150 ms; one breath lasts 12.000 s"));
+        // A 100 ms rest is no breath: the line runs on to the furthest release.
+        List<string> short_ = Check(Band(At(0, 60, 0, 120), At(0, 62, 122, 120)));
+        Assert.That(short_.Single(), Is.EqualTo("music.horn: bar 1, tick 0, notes 0, 1: the horn 'horn' plays 12.100 s from note 0 to the release of note 1 without a rest of 150 ms; one breath lasts 12.000 s"));
+        // A 150 ms rest is.
+        Assert.That(Check(Band(At(0, 60, 0, 120), At(0, 62, 123, 120))), Is.Empty);
+        // The line's release is its furthest one, not its last attack's.
+        List<string> nested = Check(Band(At(0, 60, 0, 250), At(0, 62, 10, 5)));
+        Assert.That(nested[1], Is.EqualTo("music.horn: bar 1, tick 0, note 0: the horn 'horn' plays 12.500 s without a rest of 150 ms; one breath lasts 12.000 s"));
+    }
+
+    [Test]
+    public void A_Breath_Notice_Says_Which_Note_Starts_And_Which_Ends_The_Line()
+    {
+        // Note 1 starts the line; note 0, written later in time but first in the array, sets its release.
+        List<string> notices = Check(Band(At(0, 62, 30, 220), At(0, 60, 0, 40)));
+        Assert.That(notices.Count, Is.EqualTo(2));
+        Assert.That(notices[0], Does.Contain("tick 30, notes 0, 1: the horn 'horn' starts note 0 while note 1 still sounds"));
+        Assert.That(notices[1], Is.EqualTo("music.horn: bar 1, tick 0, notes 0, 1: the horn 'horn' plays 12.500 s from note 1 to the release of note 0 without a rest of 150 ms; one breath lasts 12.000 s"));
+    }
+
+    [Test]
+    public void A_Written_Staccato_Leaves_A_Rest()
+    {
+        // Played on the page, the staccato note sounds half its length, so 62 ticks of rest follow.
+        Assert.That(Check(Band(At(0, 60, 0, 124, Articulation.Staccato), At(0, 62, 124, 120))), Is.Empty);
+        Assert.That(Check(Band(At(0, 60, 0, 124), At(0, 62, 124, 120))).Single(), Does.Contain("plays 12.200 s"));
+    }
+
+    [Test]
+    public void Horn_Breath_Is_Timed_With_The_Tempo_Marks()
+    {
+        // Ten written seconds under a ritardando to half speed last longer than one breath.
+        Score rit = Band(At(0, 60, 0, 200));
+        rit.TempoMarks = new[] { new TempoMark { Start = 0, End = 200, FromPerMille = 1000, ToPerMille = 500 } };
+        Assert.That(Check(rit).Single(), Does.Contain("without a rest"));
+        Assert.That(Check(Band(At(0, 60, 0, 200))), Is.Empty);
+        // At double speed one tick is 25 ms: 480 ticks is exactly one breath, 481 is more.
+        Score fast = Band(At(0, 60, 0, 480));
+        fast.TempoMarks = new[] { new TempoMark { Start = 0, End = 1000, FromPerMille = 2000, ToPerMille = 2000 } };
+        Assert.That(Check(fast), Is.Empty);
+        fast.Notes[0].Duration = 481;
+        Assert.That(Check(fast).Single(), Does.Contain("plays 12.025 s"));
+    }
+
+    [Test]
+    public void A_Clock_Overflow_Keeps_The_Other_Notices()
+    {
+        Score score = Band(At(0, 60, 0, 10), At(0, 64, 0, 10), At(0, 90, 20, 10));
+        score.TempoBpm = int.MaxValue;
+        score.Divisions = int.MaxValue;
+        List<string> notices = Check(score);
+        Assert.That(notices.Count, Is.EqualTo(3));
+        Assert.That(notices[0], Does.Contain("strikes 2 notes at once"));
+        Assert.That(notices[1], Is.EqualTo("music.horn: the written time does not fit in 64-bit microseconds; horn breath is not checked"));
+        Assert.That(notices[2], Does.StartWith("music.range:").And.Contain("note 2"));
+    }
+
+    [Test]
+    public void Notices_Come_Hands_Then_Horn_Then_Range()
+    {
+        // C3 to E4 is out of one hand's reach.
+        List<string> notices = Check(Band(At(4, 60, 0, 4), At(3, 48, 8, 4), At(3, 64, 8, 4), At(0, 60, 9, 10), At(0, 64, 9, 10), At(0, 30, 30, 4)));
+        Assert.That(notices.Count, Is.EqualTo(3));
+        Assert.That(notices[0], Does.StartWith("music.hand: bar 1, tick 8, notes 1, 2: the left hand spans 16"));
+        Assert.That(notices[1], Does.StartWith("music.horn: bar 1, tick 9"));
+        Assert.That(notices[2], Does.StartWith("music.range: bar 1, tick 30, note 5"));
+    }
+
+    [Test]
+    public void The_Prelude_Horn_Breathes_Before_Bar_Seven()
+    {
+        Score prelude = Repertoire.LanternPrelude();
+        Assert.That(Check(prelude), Is.Empty);
+        // Written legato through bar 7 again, the line is one 13.3 s breath.
+        foreach (ScoreNote note in prelude.Notes)
+            if (note.Voice == 3 && note.Start == 88) note.Duration = 8;
+        List<string> notices = Check(prelude);
+        Assert.That(notices.Single(), Is.EqualTo("music.horn: bar 5, tick 64, notes 48, 55: the horn 'horn' plays 13.334 s from note 48 to the release of note 55 without a rest of 150 ms; one breath lasts 12.000 s"));
+    }
+}
