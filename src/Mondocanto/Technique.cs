@@ -87,27 +87,72 @@ namespace Mondocanto
             var times = new PageTime[ticks.Count];
             if (ticks.Count == 0) return times;
             TempoMark[] tempos = score.TempoMarks ?? Array.Empty<TempoMark>();
+            // The winning mark can change only where a mark starts or ends.
+            var edges = new List<long>();
+            foreach (TempoMark mark in tempos)
+            {
+                if (mark == null) continue;
+                edges.Add(mark.Start);
+                edges.Add(mark.End);
+            }
+            edges.Sort();
+            int edge = 0;
             try
             {
                 denom = checked((long)score.TempoBpm * score.Divisions * 1000L);
                 long micros = 0, remainder = 0, inexact = 0;
                 int next = 0;
-                for (long tick = 0; next < ticks.Count; tick++)
+                long tick = 0;
+                while (next < ticks.Count)
                 {
                     if (tick == ticks[next]) times[next++] = new PageTime { Inexact = inexact, Micros = micros, Remainder = remainder };
                     if (next >= ticks.Count) break;
-                    int tempo = Performer.TempoPerMilleAt(tempos, tick);
+                    int winner = Performer.FindWinningTempo(tempos, tick);
+                    int tempo = Performer.TempoPerMilleOf(tempos, winner, tick);
                     long numer;
+                    bool lostShare = false;
                     if (tempo == 1000) numer = checked(MicrosPerSecond * 60L * 1000L);
                     else
                     {
                         BigInteger lost;
                         numer = (long)BigInteger.DivRem((BigInteger)MicrosPerSecond * 60L * 1000L * 1000L, tempo, out lost);
-                        if (!lost.IsZero) inexact++;
+                        lostShare = !lost.IsZero;
                     }
-                    remainder = checked(remainder + numer);
-                    micros = checked(micros + remainder / denom);
-                    remainder %= denom;
+                    // A span with one steady tempo and nothing requested inside it advances in one step.
+                    // The per-tick loop adds the same share each tick and carries whole microseconds out of
+                    // the remainder, so with everything non-negative the sum is the same. A tick whose
+                    // remainder plus share could overflow keeps the per-tick step, which reports that overflow.
+                    long count = 1;
+                    // A mark starting before tick 0 is not one validation passes; its ramp formula can
+                    // overflow on a later tick, so it keeps the per-tick step that reports it.
+                    bool steady = winner < 0 || (tempos[winner].FromPerMille == tempos[winner].ToPerMille && tempos[winner].Start >= 0);
+                    // Past a wrap of the tick counter (requests out of order) every step is per tick.
+                    if (steady && tick >= 0 && ticks[next] > tick && tempo > 0 && denom > 0 && remainder >= 0 && numer <= long.MaxValue - (denom - 1))
+                    {
+                        while (edge < edges.Count && edges[edge] <= tick) edge++;
+                        long until = ticks[next];
+                        if (edge < edges.Count && edges[edge] < until) until = edges[edge];
+                        count = until - tick;
+                        if (count < 1) count = 1;
+                    }
+                    if (count == 1)
+                    {
+                        if (lostShare) inexact++;
+                        remainder = checked(remainder + numer);
+                        micros = checked(micros + remainder / denom);
+                        remainder %= denom;
+                    }
+                    else
+                    {
+                        if (lostShare) inexact = checked(inexact + count);
+                        BigInteger total = (BigInteger)remainder + (BigInteger)numer * count;
+                        BigInteger whole = BigInteger.DivRem(total, denom, out BigInteger left);
+                        BigInteger sum = micros + whole;
+                        if (sum > long.MaxValue) throw new OverflowException();
+                        micros = (long)sum;
+                        remainder = (long)left;
+                    }
+                    tick += count;
                 }
             }
             catch (OverflowException)

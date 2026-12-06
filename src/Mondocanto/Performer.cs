@@ -682,7 +682,7 @@ namespace Mondocanto
             return winner;
         }
 
-        private static int FindWinningTempo(TempoMark[] tempos, long tick)
+        internal static int FindWinningTempo(TempoMark[] tempos, long tick)
         {
             int winner = -1;
             for (int i = 0; i < tempos.Length; i++)
@@ -698,7 +698,12 @@ namespace Mondocanto
 
         internal static int TempoPerMilleAt(TempoMark[] tempos, long tick)
         {
-            int winner = FindWinningTempo(tempos, tick);
+            return TempoPerMilleOf(tempos, FindWinningTempo(tempos, tick), tick);
+        }
+
+        /// <summary>The tempo at <paramref name="tick"/> under the mark that wins there (-1 for none).</summary>
+        internal static int TempoPerMilleOf(TempoMark[] tempos, int winner, long tick)
+        {
             if (winner < 0) return 1000;
             TempoMark mark = tempos[winner];
             long span = mark.End - mark.Start;

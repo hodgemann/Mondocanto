@@ -3708,3 +3708,181 @@ public class BarCueTests
         }
     }
 }
+
+public class PageClockTests
+{
+    // The per-tick clock as it stood in v0.7.0: the reference the batched clock must match exactly.
+    private static PageTime[]? PerTick(Score score, List<long> ticks, out long denom)
+    {
+        denom = 1;
+        var times = new PageTime[ticks.Count];
+        if (ticks.Count == 0) return times;
+        TempoMark[] tempos = score.TempoMarks ?? Array.Empty<TempoMark>();
+        try
+        {
+            denom = checked((long)score.TempoBpm * score.Divisions * 1000L);
+            long micros = 0, remainder = 0, inexact = 0;
+            int next = 0;
+            for (long tick = 0; next < ticks.Count; tick++)
+            {
+                if (tick == ticks[next]) times[next++] = new PageTime { Inexact = inexact, Micros = micros, Remainder = remainder };
+                if (next >= ticks.Count) break;
+                int tempo = Performer.TempoPerMilleAt(tempos, tick);
+                long numer;
+                if (tempo == 1000) numer = checked(PageClock.MicrosPerSecond * 60L * 1000L);
+                else
+                {
+                    System.Numerics.BigInteger lost;
+                    numer = (long)System.Numerics.BigInteger.DivRem((System.Numerics.BigInteger)PageClock.MicrosPerSecond * 60L * 1000L * 1000L, tempo, out lost);
+                    if (!lost.IsZero) inexact++;
+                }
+                remainder = checked(remainder + numer);
+                micros = checked(micros + remainder / denom);
+                remainder %= denom;
+            }
+        }
+        catch (OverflowException)
+        {
+            return null;
+        }
+        return times;
+    }
+
+    private static void Same(Score score, List<long> ticks)
+    {
+        PageTime[]? expected = PerTick(score, ticks, out long expectedDenom);
+        PageTime[]? actual = PageClock.Times(score, ticks, out long actualDenom);
+        Assert.That(actualDenom, Is.EqualTo(expectedDenom));
+        if (expected == null)
+        {
+            Assert.That(actual, Is.Null);
+            return;
+        }
+        Assert.That(actual, Is.Not.Null);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.That(actual![i].Micros, Is.EqualTo(expected[i].Micros), "micros at tick " + ticks[i]);
+            Assert.That(actual[i].Remainder, Is.EqualTo(expected[i].Remainder), "remainder at tick " + ticks[i]);
+            Assert.That(actual[i].Inexact, Is.EqualTo(expected[i].Inexact), "inexact at tick " + ticks[i]);
+        }
+    }
+
+    [Test]
+    public void Steady_Spans_Match_The_Per_Tick_Clock()
+    {
+        var score = new Score
+        {
+            TempoBpm = 97, Divisions = 7,
+            TempoMarks = new[]
+            {
+                new TempoMark { Start = 10, End = 400, FromPerMille = 1003, ToPerMille = 1003 },
+                new TempoMark { Start = 50, End = 90, FromPerMille = 700, ToPerMille = 1300 },
+                new TempoMark { Start = 50, End = 120, FromPerMille = 333, ToPerMille = 333 },
+                new TempoMark { Start = 600, End = 601, FromPerMille = 999, ToPerMille = 1 },
+            },
+        };
+        Same(score, new List<long> { 0, 1, 9, 10, 11, 49, 50, 89, 90, 119, 120, 399, 400, 600, 601, 5000 });
+        Same(score, new List<long> { 7000 });
+    }
+
+    [Test]
+    public void Overflow_Is_Reported_Where_The_Per_Tick_Clock_Reports_It()
+    {
+        // The share at tempo 1 per mille plus a remainder below denom passes 64 bits: the per-tick
+        // clock returns null at tick 153723, and the batched one must too.
+        var score = new Score
+        {
+            TempoBpm = 2147483647, Divisions = 4294967,
+            TempoMarks = new[] { new TempoMark { Start = 0, End = 1000000, FromPerMille = 1, ToPerMille = 1 } },
+        };
+        Assert.That(PerTick(score, new List<long> { 153723 }, out _), Is.Null);
+        Same(score, new List<long> { 153723 });
+        Same(score, new List<long> { 153722 });
+        Same(score, new List<long> { 1, 100, 153000 });
+
+        var slow = new Score { TempoBpm = 1, Divisions = 1, TempoMarks = new[] { new TempoMark { Start = 0, End = long.MaxValue, FromPerMille = 1, ToPerMille = 1 } } };
+        Assert.That(PageClock.Times(slow, new List<long> { long.MaxValue - 1 }, out _), Is.Null);
+    }
+
+    [Test]
+    public void Unvalidated_Marks_Match_The_Per_Tick_Clock()
+    {
+        // A steady mark from far before tick 0: its ramp formula overflows at tick 1, so both clocks return null.
+        var early = new Score { TempoBpm = 1, Divisions = 1, TempoMarks = new[] { new TempoMark { Start = -long.MaxValue, End = 2 } } };
+        Assert.That(PerTick(early, new List<long> { 2 }, out _), Is.Null);
+        Same(early, new List<long> { 2 });
+        // Null and reversed marks.
+        var odd = new Score
+        {
+            TempoBpm = 120, Divisions = 4,
+            TempoMarks = new[]
+            {
+                null!,
+                new TempoMark { Start = 30, End = 10, FromPerMille = 500, ToPerMille = 500 },
+                new TempoMark { Start = 20, End = 40, FromPerMille = 1250, ToPerMille = 1250 },
+            },
+        };
+        Same(odd, new List<long> { 5, 10, 25, 30, 41, 90 });
+        // Negative tempos and denominators take the unchanged per-tick step.
+        Same(new Score { TempoBpm = -3, Divisions = 4 }, new List<long> { 7 });
+        Same(new Score { TempoBpm = 60, Divisions = 4, TempoMarks = new[] { new TempoMark { Start = 0, End = 5, FromPerMille = -7, ToPerMille = -7 } } }, new List<long> { 3, 9 });
+    }
+
+    [Test]
+    public void A_Steady_Clock_Reaches_The_Last_Ticks_Exactly()
+    {
+        // 999 per mille truncates every share. The closed form is the per-tick sum the old loop
+        // could never finish: micros and remainder of t * share / denom, and every tick inexact.
+        var score = new Score
+        {
+            TempoBpm = 2000000, Divisions = 1000000,
+            TempoMarks = new[] { new TempoMark { Start = 0, End = long.MaxValue, FromPerMille = 999, ToPerMille = 999 } },
+        };
+        var ticks = new List<long> { long.MaxValue - 1, long.MaxValue };
+        PageTime[]? times = PageClock.Times(score, ticks, out long denom);
+        Assert.That(times, Is.Not.Null);
+        System.Numerics.BigInteger share = (System.Numerics.BigInteger)PageClock.MicrosPerSecond * 60L * 1000L * 1000L / 999;
+        System.Numerics.BigInteger first = share * (long.MaxValue - 1);
+        Assert.That((System.Numerics.BigInteger)times![0].Micros, Is.EqualTo(first / denom));
+        Assert.That((System.Numerics.BigInteger)times[0].Remainder, Is.EqualTo(first % denom));
+        Assert.That(times[0].Inexact, Is.EqualTo(long.MaxValue - 1));
+        // The step into the last tick starts inside the mark, so it is rounded too.
+        Assert.That(times[1].Inexact, Is.EqualTo(long.MaxValue));
+        System.Numerics.BigInteger last = first + share;
+        Assert.That((System.Numerics.BigInteger)times[1].Micros, Is.EqualTo(last / denom));
+        Assert.That((System.Numerics.BigInteger)times[1].Remainder, Is.EqualTo(last % denom));
+    }
+
+    [Test]
+    public void Random_Scores_Match_The_Per_Tick_Clock()
+    {
+        var rng = new MusicRng(20261206, "page-clock");
+        for (int round = 0; round < 300; round++)
+        {
+            int marks = rng.NextInt(5);
+            var tempos = new TempoMark[marks];
+            for (int m = 0; m < marks; m++)
+            {
+                long start = rng.NextInt(300);
+                int from = 1 + rng.NextInt(3000);
+                tempos[m] = new TempoMark
+                {
+                    Start = start,
+                    End = start + 1 + rng.NextInt(300),
+                    FromPerMille = from,
+                    ToPerMille = rng.NextInt(2) == 0 ? from : 1 + rng.NextInt(3000),
+                };
+            }
+            var score = new Score { TempoBpm = 1 + rng.NextInt(400), Divisions = 1 + rng.NextInt(960), TempoMarks = tempos };
+            var ticks = new List<long>();
+            long tick = rng.NextInt(5);
+            int count = 1 + rng.NextInt(12);
+            for (int i = 0; i < count; i++)
+            {
+                ticks.Add(tick);
+                tick += 1 + rng.NextInt(120);
+            }
+            Same(score, ticks);
+        }
+    }
+}
