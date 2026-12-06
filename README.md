@@ -1,4 +1,4 @@
-# Mondocanto 0.7.1
+# Mondocanto 0.7.2
 
 One performer for a written score.
 
@@ -69,9 +69,12 @@ Bars count from 1 as played from the start of the render and run on across piece
 Prelude is bars 1–8, Lantern Cadence starts at bar 9, and the loop returns to the prelude at
 bar 11. A bar line on a piece's written end closes the piece and is not a bar. A change on a
 piece's first bar plays that piece at the new level from its start. Any other change lands on
-its bar line before a sample of the bar sounds. Several changes on one bar act in the order given,
-as one change to the last level. LEVEL is any integer, as for `--level`. Without `--seconds`, the
-file ends where the changed prelude ends. A change on a bar the render never begins prints a
+its bar line before a sample of the bar sounds. A change that ends the piece on its bar line
+begins no bar on that line: the next piece takes those bar numbers and their changes, at the level
+the line was reached at. Likewise a piece a host skips or removes (`Conductor.Skip`,
+`Conductor.Remove`) before a sample of it sounds begins no bar. Several changes on one bar act
+in the order given, as one change to the last level. LEVEL is any integer, as for `--level`.
+Without `--seconds`, the file ends where the changed prelude ends. A change on a bar the render never begins prints a
 notice and the file is still written. A render without `--change` is the same file as before.
 
 The only bound on a score's length is the array that holds its tempo map: one element per tick

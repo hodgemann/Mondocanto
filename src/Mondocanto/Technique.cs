@@ -105,6 +105,8 @@ namespace Mondocanto
                 long tick = 0;
                 while (next < ticks.Count)
                 {
+                    // Past a wrap of the counter the edges are behind it: look again from the first.
+                    if (tick < 0) edge = 0;
                     if (tick == ticks[next]) times[next++] = new PageTime { Inexact = inexact, Micros = micros, Remainder = remainder };
                     if (next >= ticks.Count) break;
                     int winner = Performer.FindWinningTempo(tempos, tick);

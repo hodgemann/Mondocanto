@@ -126,6 +126,18 @@ namespace Mondocanto
         private int _barStarts;
         private int _nextBar;
         private bool _holdAtPieceEnd;
+        // The latest bar line counted and the level in force when the playhead reached it, before
+        // its cues: a cut that leaves its bars unbegun hands that level on with their numbers.
+        private long _lineSample = -1;
+        private int _levelAtLine;
+        // Set when a cut left bars unbegun: the level the next piece reads them at, unless the host
+        // changes intensity first or this piece plays on.
+        private int _carryLevel;
+        private bool _hasCarry;
+        // A change made on a piece's first bar after its cues, when the piece is skipped before it
+        // sounds: it acts again after the next piece's first-bar cues.
+        private int _afterFirstCues;
+        private bool _hasAfterFirstCues;
         // With cues, every issue met while playing, since a later piece or bar clears Issues().
         private readonly List<string> _issueLog = new List<string>();
 
@@ -224,6 +236,7 @@ namespace Mondocanto
             lock (_gate)
             {
                 // Bars already played into stay counted. A cue on a bar not yet played waits for the next piece.
+                ReleaseUnheardFirstBar();
                 CountPlayedBars();
                 if (_pendingBar >= 0) _plan.IntensityLevel = _pendingLevel;
                 _pendingBar = -1;
@@ -240,6 +253,7 @@ namespace Mondocanto
                 int removed = _rotation.Remove(id);
                 if (removed > 0 && current)
                 {
+                    ReleaseUnheardFirstBar();
                     CountPlayedBars();
                     // A change that was waiting for the next bar still belongs to the piece that follows.
                     if (_pendingBar >= 0) _plan.IntensityLevel = _pendingLevel;
@@ -315,12 +329,18 @@ namespace Mondocanto
 
         private void SetIntensityLocked(int level)
         {
+            // The host's change comes after any level a cut handed on.
+            _hasCarry = false;
             if (level == _plan.IntensityLevel)
             {
                 _pendingBar = -1;
                 return;
             }
-            int here = BarIndexAt(_cursor);
+            // On the line of the last join, before a sample of it plays, a change is a second
+            // change to that bar, even when other bar lines share its sample.
+            int here = _joinedAt == _cursor && _joinedIndex >= 0 && _joinedIndex < _bars.Length && _bars[_joinedIndex] == _cursor
+                ? _joinedIndex
+                : BarIndexAt(_cursor);
             if (here >= 0)
             {
                 _pendingLevel = level;
@@ -354,13 +374,20 @@ namespace Mondocanto
                 _pendingBar = -1;
                 return;
             }
+            // Bars a cut left unbegun are read at the level in force when their line was reached.
+            if (_hasCarry) _plan.IntensityLevel = _carryLevel;
             // A cue on the first bar of this piece reads the piece at the cued level.
             int levelBeforeCue = _plan.IntensityLevel;
             int firstCue = _cueNext;
             long firstBar = _barsBegun + 1;
+            // Cues taken for bars a cut left unbegun belong to the bars that now take those numbers.
+            // Every other cue taken was for a bar already counted, so it lies below firstBar.
+            while (firstCue > 0 && _cues[firstCue - 1].Bar >= firstBar) firstCue--;
             while (firstCue < _cues.Length && _cues[firstCue].Bar < firstBar) firstCue++;
             while (firstCue < _cues.Length && _cues[firstCue].Bar == firstBar)
                 _plan.IntensityLevel = _cues[firstCue++].Level;
+            // A change made after these cues on a skipped piece's first bar still comes after them.
+            if (_hasAfterFirstCues) _plan.IntensityLevel = _afterFirstCues;
             Realization made = Performer.Realize(score, _plan, _issues);
             if (_issues.Count > 0 || made.LengthSamples <= 0)
             {
@@ -390,12 +417,33 @@ namespace Mondocanto
             _end = _origin + made.LengthSamples;
             _pendingBar = -1;
             _cueNext = firstCue;
+            _hasAfterFirstCues = false;
+            _hasCarry = false;
             _barStarts = made.BarStarts;
             if (_barStarts > 0 && _bars.Length > 0)
             {
                 _barsBegun++;
                 _nextBar = 1;
+                _lineSample = _bars[0];
+                _levelAtLine = _plan.IntensityLevel;
             }
+        }
+
+        /// <summary>
+        /// A piece skipped or removed before a sample of it played has begun no bar: its first bar's
+        /// number goes to the next piece, which takes that bar's cues again (StartCurrent). A change
+        /// made on the first bar after its cues is kept to act after them.
+        /// </summary>
+        private void ReleaseUnheardFirstBar()
+        {
+            if (_cursor != _origin || _nextBar != 1 || _barsBegun < 1 || _bars.Length == 0 || _bars[0] != _origin) return;
+            if (_joinedAt == _origin)
+            {
+                _afterFirstCues = _plan.IntensityLevel;
+                _hasAfterFirstCues = true;
+            }
+            _barsBegun--;
+            _nextBar = 0;
         }
 
         /// <summary>
@@ -423,6 +471,13 @@ namespace Mondocanto
             while (_nextBar < _barStarts && _nextBar < _bars.Length && _bars[_nextBar] <= _cursor)
             {
                 bool onTheLine = _bars[_nextBar] == _cursor;
+                if (_bars[_nextBar] != _lineSample)
+                {
+                    _lineSample = _bars[_nextBar];
+                    _levelAtLine = _plan.IntensityLevel;
+                }
+                // The piece plays on past a cut that was undone: its bars keep their numbers here.
+                _hasCarry = false;
                 _barsBegun++;
                 _nextBar++;
                 while (_cueNext < _cues.Length && _cues[_cueNext].Bar <= _barsBegun)
@@ -447,9 +502,23 @@ namespace Mondocanto
                 }
                 if (_cursor >= _end)
                 {
-                    // A reading that ends the piece on this line plays no sample of the bar: it is not begun.
-                    _barsBegun--;
-                    _nextBar--;
+                    // A reading that ends the piece on this line plays no sample of any bar that
+                    // starts on it: none of them is begun. The next piece plays those bar numbers,
+                    // at the level in force when the line was reached, and takes their cues again
+                    // (StartCurrent). The first bar stays with the piece that was read for it, so
+                    // every piece moves the count on.
+                    bool released = false;
+                    while (_nextBar > 1 && _bars[_nextBar - 1] >= _cursor)
+                    {
+                        _barsBegun--;
+                        _nextBar--;
+                        released = true;
+                    }
+                    if (released && _lineSample == _cursor)
+                    {
+                        _carryLevel = _levelAtLine;
+                        _hasCarry = true;
+                    }
                     break;
                 }
             }
@@ -500,8 +569,8 @@ namespace Mondocanto
                 if (_issueLog.Count > _issueLogBeforeJoin) _issueLog.RemoveRange(_issueLogBeforeJoin, _issueLog.Count - _issueLogBeforeJoin);
                 if (level == _levelBeforeJoin)
                 {
+                    // The join marker stays: a further change on this sample is still on this bar.
                     _plan.IntensityLevel = level;
-                    _joinedAt = -1;
                     return;
                 }
                 if (barIndex >= _bars.Length || _bars[barIndex] != barAt) barIndex = BarIndexAt(barAt);
@@ -568,6 +637,15 @@ namespace Mondocanto
             for (int i = 0; i < bars.Length; i++)
                 bars[i] = i < barIndex && i < _bars.Length ? _bars[i] : made.BarSamples[i] + shift;
             _bars = bars;
+            if (_barStarts < barIndex)
+            {
+                // An earlier reading failed and only its held notes rang over the bar lines from its
+                // cap to this bar: those bars never began and take no number.
+                CountPlayedBars();
+                if (_nextBar >= _barStarts && _nextBar < barIndex) _nextBar = barIndex;
+            }
+            // The reading's own bars begin again, after any cap an earlier failed reading set.
+            _barStarts = made.BarStarts;
             long endSample = shift + made.LengthSamples;
             for (int i = 0; i < _notes.Length; i++)
                 if (_notes[i].EndSample > endSample) endSample = _notes[i].EndSample;

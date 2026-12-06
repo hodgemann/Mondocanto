@@ -3734,6 +3734,280 @@ public class BarCueTests
         Assert.That(cued.Plan.IntensityLevel, Is.EqualTo(3));
     }
 
+    // At one sample per second and 200 quarters a minute, bar lines fall on samples 0,0,0,0,1,1,1:
+    // bars 5 and 6 share sample 1, where the piece would end without the voice entering at 2.
+    private static Score SharedLines() => new Score
+    {
+        Id = "shared",
+        Divisions = 1,
+        BeatsPerBar = 1,
+        TempoBpm = 200,
+        LengthTicks = 6,
+        Voices = new[]
+        {
+            new Voice { Id = "low", Timbre = Timbre.Strings },
+            new Voice { Id = "late", Timbre = Timbre.Strings, EnterAtLevel = 2 },
+        },
+        Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 },
+            new ScoreNote { Voice = 1, Pitch = 64, Start = 5, Duration = 1, Velocity = 80 },
+        },
+    };
+
+    private static Score OneBarPerSample() => new Score
+    {
+        Id = "plain",
+        Divisions = 1,
+        BeatsPerBar = 1,
+        TempoBpm = 60,
+        LengthTicks = 4,
+        Voices = new[] { new Voice { Id = "v", Timbre = Timbre.Strings } },
+        Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 } },
+    };
+
+    [Test]
+    public void A_Cut_On_A_Shared_Bar_Line_Leaves_Every_Bar_There_Unbegun()
+    {
+        var rotation = new Rotation();
+        rotation.Add(SharedLines());
+        rotation.Add(OneBarPerSample());
+        // Bar 5 changes to 3 (the late voice stays); bar 6, on the same sample, drops it and ends
+        // the piece there. Neither bar plays a sample.
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 2, 0, 1), new[] { (5L, 3), (6L, 0) });
+        Assert.That(conductor.BarLines(), Is.EqualTo(new long[] { 0, 0, 0, 0, 1, 1, 1 }));
+        conductor.HoldAtPieceEnd = true;
+        conductor.Mix(new float[4], 1, 1f);
+        Assert.That(conductor.Position, Is.EqualTo(1));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(4));
+        // The next piece's first bar is bar 5, read at bar 5's level; bar 6 follows on its own line.
+        conductor.HoldAtPieceEnd = false;
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.CurrentId, Is.EqualTo("plain"));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(5));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(3));
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(6));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(0));
+        Assert.That(conductor.IssuesSeen(), Is.Empty);
+    }
+
+    // A piano voice entering at level 3 rings through a pedal longer than any tick map can hold, so
+    // a reading at level 3 fails; at level 0 the piece reads. One sample per second, one bar per
+    // sample at 60 quarters a minute, unless a test asks for a faster tempo.
+    private static Score PedalTooLong(long tempo, long length, ScoreNote[] lower) => new Score
+    {
+        Id = "pedal",
+        Divisions = 1,
+        BeatsPerBar = 1,
+        TempoBpm = (int)tempo,
+        LengthTicks = length,
+        Voices = new[]
+        {
+            new Voice { Id = "low", Timbre = Timbre.Strings },
+            new Voice { Id = "keys", Timbre = Timbre.Piano, EnterAtLevel = 3 },
+        },
+        Notes = lower.Concat(new[] { new ScoreNote { Voice = 1, Pitch = 72, Start = 0, Duration = 1, Velocity = 80 } }).ToArray(),
+        Pedals = new[] { new PedalMark { Start = 0, End = Performer.MaxArrayLength + 10L, Voice = 1 } },
+    };
+
+    [Test]
+    public void A_Change_That_Reads_After_A_Failed_Cue_Counts_The_Later_Bars()
+    {
+        var rotation = new Rotation();
+        // A strings note holds through all four bars, so the failed cue on bar 2 leaves it ringing.
+        rotation.Add(PedalTooLong(60, 4, new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 } }));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (2L, 3) });
+        Assert.That(conductor.Issues(), Is.Empty);
+        conductor.Mix(new float[2], 1, 1f);
+        Assert.That(conductor.IssuesSeen(), Is.Not.Empty, "the cue's reading failed");
+        Assert.That(conductor.BarsBegun, Is.EqualTo(2));
+        // Back to level 0 from bar 3: that reading succeeds, so bars 3 and 4 begin again.
+        conductor.SetIntensity(0);
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.Issues(), Is.Empty);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(3));
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(4));
+    }
+
+    [Test]
+    public void A_Change_On_A_Shared_Line_Replaces_The_Cue_That_Failed_There()
+    {
+        var rotation = new Rotation();
+        // At 120 quarters a minute the bar lines fall on samples 0,0,1,1,2: bars 3 and 4 share sample 1.
+        rotation.Add(PedalTooLong(120, 4, new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 2, Duration = 2, Velocity = 80 } }));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (4L, 3) });
+        Assert.That(conductor.BarLines(), Is.EqualTo(new long[] { 0, 0, 1, 1, 2 }));
+        ScheduledNote[] written = conductor.Scheduled();
+        conductor.HoldAtPieceEnd = true;
+        conductor.Mix(new float[2], 1, 1f);
+        // Bar 4's reading failed and nothing was held over its line, so playback stops there.
+        Assert.That(conductor.Position, Is.EqualTo(1));
+        Assert.That(conductor.IssuesSeen(), Is.Not.Empty);
+        // A change back to level 0 on that sample is a second change on bar 4: it undoes the cue.
+        conductor.SetIntensity(0);
+        Assert.That(conductor.IssuesSeen(), Is.Empty, "the failed reading never plays");
+        Assert.That(conductor.Scheduled(), Is.EqualTo(written));
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(4));
+    }
+
+    [Test]
+    public void A_Cut_Hands_The_Next_Piece_The_Level_Its_Line_Was_Reached_At()
+    {
+        var rotation = new Rotation();
+        rotation.Add(SharedLines());
+        rotation.Add(OneBarPerSample());
+        // Only bar 6 changes. It ends the piece on the line it shares with bar 5.
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 2, 0, 1), new[] { (6L, 0) });
+        conductor.HoldAtPieceEnd = true;
+        conductor.Mix(new float[4], 1, 1f);
+        Assert.That(conductor.Position, Is.EqualTo(1));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(4));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(0), "the piece still holds the cut's reading");
+        conductor.HoldAtPieceEnd = false;
+        // Bar 5 is the next piece's first bar, at the level bar 5 had; bar 6 then changes to 0.
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(5));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(2));
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(6));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(0));
+    }
+
+    [Test]
+    public void A_Bar_Passed_While_Only_Held_Notes_Rang_Takes_No_Number()
+    {
+        var rotation = new Rotation();
+        rotation.Add(PedalTooLong(60, 5, new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 5, Velocity = 80 } }));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (2L, 3), (3L, 1) });
+        // Bar 2's reading fails; the held note rings over written bar 3's line at sample 2.
+        conductor.Mix(new float[3], 1, 1f);
+        Assert.That(conductor.Position, Is.EqualTo(3));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(2));
+        // Level 0 reads again from written bar 4, the next bar to begin: it is bar 3 and takes bar 3's cue.
+        conductor.SetIntensity(0);
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(3));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(1));
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(4));
+    }
+
+    [Test]
+    public void Changes_On_A_Shared_Line_Stay_On_The_Bar_Of_The_Join()
+    {
+        var rotation = new Rotation();
+        Score score = PedalTooLong(120, 4, new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 2, Duration = 2, Velocity = 80 } });
+        // A voice entering at level 1 has a note on written bar 3, which shares its sample with bar 4.
+        score.Voices = score.Voices.Concat(new[] { new Voice { Id = "mid", Timbre = Timbre.Strings, EnterAtLevel = 1 } }).ToArray();
+        score.Notes = score.Notes.Concat(new[] { new ScoreNote { Voice = 2, Pitch = 67, Start = 2, Duration = 1, Velocity = 80 } }).ToArray();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (4L, 3) });
+        conductor.HoldAtPieceEnd = true;
+        conductor.Mix(new float[2], 1, 1f);
+        Assert.That(conductor.Position, Is.EqualTo(1));
+        // Back to 0 undoes the cue; a further change on the same sample is still a change on bar 4,
+        // so the note written on bar 3 does not enter.
+        conductor.SetIntensity(0);
+        conductor.SetIntensity(1);
+        Assert.That(conductor.Scheduled().Any(n => n.Pitch == 67), Is.False);
+        Assert.That(conductor.IssuesSeen(), Is.Empty);
+    }
+
+    private static Rotation CadenceOnly()
+    {
+        var rotation = new Rotation();
+        rotation.Add(Repertoire.LanternCadence());
+        return rotation;
+    }
+
+    [Test]
+    public void A_Piece_Skipped_Before_It_Sounds_Gives_Its_First_Bar_To_The_Next()
+    {
+        var conductor = new Conductor(Lantern(), Plan(0), new[] { (1L, 3), (2L, 0) });
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo(Repertoire.LanternCadence().Id));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(1));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(3), "bar 1's cue reads the piece that plays bar 1");
+        Assert.That(conductor.Scheduled(), Is.EqualTo(new Conductor(CadenceOnly(), Plan(3)).Scheduled()));
+    }
+
+    [Test]
+    public void A_Piece_Removed_Before_It_Sounds_Gives_Its_First_Bar_To_The_Next()
+    {
+        var conductor = new Conductor(Lantern(), Plan(0), new[] { (1L, 3), (2L, 0) });
+        Assert.That(conductor.Remove(Repertoire.LanternPrelude().Id), Is.EqualTo(1));
+        Assert.That(conductor.CurrentId, Is.EqualTo(Repertoire.LanternCadence().Id));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(1));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(3));
+        Assert.That(conductor.Scheduled(), Is.EqualTo(new Conductor(CadenceOnly(), Plan(3)).Scheduled()));
+    }
+
+    [Test]
+    public void Skips_Before_Any_Sound_Leave_The_Count_Where_It_Was()
+    {
+        var conductor = new Conductor(Lantern(), Plan(3));
+        conductor.Skip();
+        conductor.Skip();
+        conductor.Skip();
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo(Repertoire.LanternPrelude().Id));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(1));
+        PreludeEnd(conductor);
+        Assert.That(conductor.BarsBegun, Is.EqualTo(8));
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.CurrentId, Is.EqualTo(Repertoire.LanternCadence().Id));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(9));
+    }
+
+    [Test]
+    public void A_Piece_Skipped_After_One_Sample_Keeps_Its_First_Bar()
+    {
+        var conductor = new Conductor(Lantern(), Plan(0), new[] { (1L, 3), (2L, 0) });
+        conductor.Mix(new float[1], 1, 1f);
+        conductor.Skip();
+        Assert.That(conductor.BarsBegun, Is.EqualTo(2));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(0), "the cadence is bar 2");
+    }
+
+    [Test]
+    public void A_Skip_On_A_Bar_Line_Hands_That_Bar_Across()
+    {
+        var conductor = new Conductor(Lantern(), Plan(0), new[] { (5L, 3) });
+        Play(conductor, conductor.BarLines()[4], 4096);
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo(Repertoire.LanternCadence().Id));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(5));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(3));
+    }
+
+    [Test]
+    public void A_Rejected_Piece_Does_Not_Take_The_First_Bar()
+    {
+        var rotation = new Rotation();
+        rotation.Add(new Score { Id = "broken", Divisions = 0, BeatsPerBar = 1, TempoBpm = 60, Voices = Array.Empty<Voice>(), Notes = Array.Empty<ScoreNote>() });
+        rotation.Add(Repertoire.LanternPrelude());
+        var conductor = new Conductor(rotation, Plan(0), new[] { (1L, 3) });
+        Assert.That(conductor.BarsBegun, Is.EqualTo(0));
+        conductor.Mix(new float[1], 1, 1f);
+        Assert.That(conductor.CurrentId, Is.EqualTo(Repertoire.LanternPrelude().Id));
+        Assert.That(conductor.BarsBegun, Is.EqualTo(1));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(3));
+    }
+
+    [Test]
+    public void A_Change_After_The_First_Bar_Cue_Survives_A_Skip_Before_Any_Sound()
+    {
+        var conductor = new Conductor(Lantern(), Plan(0), new[] { (1L, 3) });
+        conductor.SetIntensity(1);
+        conductor.Skip();
+        Assert.That(conductor.BarsBegun, Is.EqualTo(1));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(1), "the host's change came after the cue");
+        Assert.That(conductor.Scheduled(), Is.EqualTo(new Conductor(CadenceOnly(), Plan(1)).Scheduled()));
+    }
+
     [Test]
     public void Cli_Change_Renders_And_Reports_Unreached_Bars()
     {
