@@ -276,8 +276,9 @@ public class PerformerTests
             new ScoreNote { Voice = 0, Pitch = 64, Start = 4, Duration = 4, Velocity = 80 },
         };
         score.Pedals = new[] { new PedalMark { Start = 0, End = 8 } };
-        Realization made = Play(score, Plan(0));
-        Assert.That(Note(made, 60).EndSample, Is.EqualTo(2000));
+        Assert.That(Note(Play(score, Plan(0)), 60).EndSample, Is.EqualTo(2000));
+        // At expression 100 the ring still governs: the lengths pass leaves a pedaled note alone.
+        Assert.That(Note(Play(score, Plan(100)), 60).EndSample, Is.EqualTo(2000));
     }
 
     [Test]
@@ -365,6 +366,148 @@ public class PerformerTests
         made = Performer.Realize(score, Plan(0), issues);
         Assert.That(string.Join("\n", issues), Does.Contain("music.pedal"));
         Assert.That(made.Notes, Is.Empty);
+    }
+
+    [Test]
+    public void Tenuto_Lifts_Velocity_With_Expression()
+    {
+        var score = Meter();
+        score.Notes[0].Articulation = Articulation.Tenuto;
+        score.Notes[0].Velocity = 80;
+        Assert.That(Note(Play(score, Plan(100)), 60).Velocity, Is.EqualTo(84));
+        Assert.That(Note(Play(score, Plan(0)), 60).Velocity, Is.EqualTo(80));
+        // Level 1 plays closer to the page: response 847 scales the lift to 42, so 80 -> 83.
+        Assert.That(Note(Play(score, Plan(100, level: 1)), 60).Velocity, Is.EqualTo(83));
+    }
+
+    [Test]
+    public void Voicing_Boosts_Top_And_Cuts_Inner()
+    {
+        var score = new Score
+        {
+            Id = "chord",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 67, Start = 0, Duration = 4, Velocity = 80 },
+            },
+        };
+        Realization full = Play(score, Plan(100));
+        Assert.That(Note(full, 60).Velocity, Is.EqualTo(80));
+        Assert.That(Note(full, 64).Velocity, Is.EqualTo(75));
+        Assert.That(Note(full, 67).Velocity, Is.EqualTo(89));
+        Realization page = Play(score, Plan(0));
+        Assert.That(Note(page, 60).Velocity, Is.EqualTo(80));
+        Assert.That(Note(page, 64).Velocity, Is.EqualTo(80));
+        Assert.That(Note(page, 67).Velocity, Is.EqualTo(80));
+    }
+
+    [Test]
+    public void Voicing_Ranks_Piano_Only()
+    {
+        var score = new Score
+        {
+            Id = "mixed",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[]
+            {
+                new Voice { Id = "p", Timbre = Timbre.Piano },
+                new Voice { Id = "b", Timbre = Timbre.Bell },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 0, Duration = 4, Velocity = 80 },
+                // The bell is the highest pitch but must not take the top boost from the piano.
+                new ScoreNote { Voice = 1, Pitch = 84, Start = 0, Duration = 4, Velocity = 80 },
+            },
+        };
+        Realization made = Play(score, Plan(100));
+        Assert.That(Note(made, 60).Velocity, Is.EqualTo(80));
+        Assert.That(Note(made, 64).Velocity, Is.EqualTo(89));
+        Assert.That(Note(made, 84).Velocity, Is.EqualTo(80));
+    }
+
+    [Test]
+    public void Huge_Expression_Voicing_Clamps_Instead_Of_Throwing()
+    {
+        var score = new Score
+        {
+            Id = "huge-voicing",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 127 },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 0, Duration = 4, Velocity = 127 },
+                new ScoreNote { Voice = 0, Pitch = 67, Start = 0, Duration = 4, Velocity = 127 },
+            },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 4, DynamicFromPerMille = 2000000, DynamicToPerMille = 2000000 } },
+        };
+        var issues = new List<string>();
+        Realization made = Performer.Realize(score, Plan(int.MaxValue), issues);
+        Assert.That(issues, Is.Empty, string.Join("; ", issues));
+        foreach (RealizedNote note in made.Notes)
+            Assert.That(note.Velocity, Is.InRange(0, int.MaxValue));
+    }
+
+    [Test]
+    public void Agogic_Accent_Lengthens_In_Samples()
+    {
+        var score = Meter();
+        score.LengthTicks = 4;
+        score.Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80, Articulation = Articulation.Accent },
+        };
+        Realization made = Play(score, Plan(100));
+        // 1000 sounding samples, +6% at expression 100.
+        Assert.That(Note(made, 60).EndSample, Is.EqualTo(1060));
+        Assert.That(Note(made, 60).DecayEndSample, Is.EqualTo(1060));
+        Assert.That(Note(Play(score, Plan(0)), 60).EndSample, Is.EqualTo(1000));
+    }
+
+    [Test]
+    public void Legato_Extension_Works_On_Short_Notes()
+    {
+        var score = Meter();
+        score.LengthTicks = 8;
+        score.Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 2, Velocity = 80, Articulation = Articulation.Legato },
+            new ScoreNote { Voice = 0, Pitch = 64, Start = 4, Duration = 4, Velocity = 80 },
+        };
+        Realization made = Play(score, Plan(100));
+        // 500 sounding samples, +2% = 10, under the next onset at 1000.
+        Assert.That(Note(made, 60).EndSample, Is.EqualTo(510));
+        Assert.That(Note(Play(score, Plan(0)), 60).EndSample, Is.EqualTo(500));
+    }
+
+    [Test]
+    public void Legato_Extension_Overlaps_The_Next_Onset()
+    {
+        var score = Meter();
+        score.LengthTicks = 8;
+        score.Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80, Articulation = Articulation.Legato },
+            new ScoreNote { Voice = 0, Pitch = 64, Start = 4, Duration = 4, Velocity = 80 },
+        };
+        Realization made = Play(score, Plan(100));
+        // The finger holds 2% past the written release, overlapping the next attack at 1000.
+        Assert.That(Note(made, 60).EndSample, Is.EqualTo(1020));
     }
 
     [Test]
@@ -489,20 +632,15 @@ public class PerformerTests
         issues.Clear();
         made = Performer.Realize(new Score
         {
-            Id = "legato-past-array",
+            Id = "pedal-past-array",
             Divisions = 1,
             BeatsPerBar = 4,
             TempoBpm = 60,
             LengthTicks = int.MaxValue - 1,
             Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
-            Notes = new[]
-            {
-                new ScoreNote
-                {
-                    Voice = 0, Pitch = 60, Start = int.MaxValue - 51L, Duration = 50, Velocity = 80,
-                    Articulation = Articulation.Legato,
-                },
-            },
+            Notes = new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 } },
+            // The pedal ring raises maxTick past the written length and past the array limit.
+            Pedals = new[] { new PedalMark { Start = 0, End = int.MaxValue } },
         }, Plan(0), issues);
         Assert.That(string.Join("\n", issues), Does.Contain("music.length"));
         Assert.That(made.Notes, Is.Empty);

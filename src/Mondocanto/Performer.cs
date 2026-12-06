@@ -61,6 +61,7 @@ namespace Mondocanto
             public long Start;
             public long Duration;
             public Timbre Timbre;
+            public bool Pedaled;
         }
 
         public static Realization Realize(Score? score, PerformancePlan? plan, IList<string> issues)
@@ -173,6 +174,7 @@ namespace Mondocanto
             PhraseMark[] phrases = score.Phrases ?? Array.Empty<PhraseMark>();
             TempoMark[] tempos = score.TempoMarks ?? Array.Empty<TempoMark>();
             PedalMark[] pedals = score.Pedals ?? Array.Empty<PedalMark>();
+            int response = HouseStyle.IntensityResponse(plan.IntensityLevel);
             var work = new List<Work>();
             for (int i = 0; i < notes.Length; i++)
             {
@@ -202,26 +204,18 @@ namespace Mondocanto
             for (int i = 0; i < work.Count; i++)
             {
                 Work note = work[i];
-                // One voice is one line: a later onset ends a legato. Notes that start together do not cut each other.
-                long next = long.MaxValue;
-                for (int j = i + 1; j < work.Count && work[j].Voice == note.Voice; j++)
-                {
-                    if (work[j].Start > note.Start) { next = work[j].Start; break; }
-                }
                 long duration = note.Duration;
                 if (notes[note.Index].Articulation == Articulation.Staccato)
                     duration = Math.Max(1, duration / 2);
-                else if (notes[note.Index].Articulation == Articulation.Legato)
-                {
-                    long delta = duration / 50;
-                    long extended = duration > long.MaxValue - delta ? long.MaxValue : duration + delta;
-                    if (next > note.Start && extended > next - note.Start) extended = next - note.Start;
-                    if (extended < 1) extended = 1;
-                    duration = extended;
-                }
                 int dynamic = DynamicAt(phrases, note.Start);
                 long velocity = (long)note.Velocity * dynamic / 1000L;
                 if (notes[note.Index].Articulation == Articulation.Accent) velocity = velocity * 115L / 100L;
+                if (notes[note.Index].Articulation == Articulation.Tenuto && plan.Expression > 0)
+                {
+                    long lift = (HouseStyle.TenutoVelocityPerMille - 1000L) * plan.Expression * response / 100L / 1000L;
+                    System.Numerics.BigInteger wide = (System.Numerics.BigInteger)velocity * (1000L + lift) / 1000L;
+                    velocity = wide > int.MaxValue ? int.MaxValue : (long)wide;
+                }
                 if (velocity > int.MaxValue) velocity = int.MaxValue;
                 if (velocity < 0) velocity = 0;
                 note.Duration = duration;
@@ -249,6 +243,7 @@ namespace Mondocanto
                 if (ring > note.Start && ring - note.Start > note.Duration)
                 {
                     note.Duration = ring - note.Start;
+                    note.Pedaled = true;
                     work[i] = note;
                 }
             }
@@ -275,7 +270,6 @@ namespace Mondocanto
             var rng = new MusicRng(plan.Seed, "rubato");
             for (int i = 0; i < phraseOrder.Length; i++)
                 gain[phraseOrder[i]] = HouseStyle.PhraseGainMin + rng.NextInt(HouseStyle.PhraseGainSpan);
-            int response = HouseStyle.IntensityResponse(plan.IntensityLevel);
 
             int ticks = (int)maxTick;
             long[] tickSample = new long[ticks + 1];
@@ -397,7 +391,54 @@ namespace Mondocanto
                         DecayEndSample = decayEndSample,
                     };
                 }
+                // Chord voicing: rank the piano notes of this onset against each other, never
+                // against other timbres. The top speaks brighter, the inner voices softer.
+                int pianoCount = 0;
+                for (int i = group; i < groupEnd; i++)
+                    if (work[i].Timbre == Timbre.Piano) pianoCount++;
+                if (pianoCount >= 2 && plan.Expression > 0)
+                {
+                    long topLift = (HouseStyle.VoicingTopPerMille - 1000L) * plan.Expression * response / 100L / 1000L;
+                    long innerCut = (HouseStyle.VoicingInnerPerMille - 1000L) * plan.Expression * response / 100L / 1000L;
+                    int seen = 0;
+                    for (int i = group; i < groupEnd; i++)
+                    {
+                        if (work[i].Timbre != Timbre.Piano) continue;
+                        seen++;
+                        long factor = seen == pianoCount ? 1000L + topLift : seen == 1 ? 1000L : 1000L + innerCut;
+                        System.Numerics.BigInteger wide = (System.Numerics.BigInteger)realized[i].Velocity * factor / 1000L;
+                        // A large expression can drive the inner cut negative; clamp before the cast.
+                        realized[i].Velocity = wide > int.MaxValue ? int.MaxValue : wide < 0 ? 0 : (int)wide;
+                    }
+                }
                 group = groupEnd;
+            }
+
+            // Legato overlap and agogic accents live in sample time: a tick-space percentage
+            // truncates to nothing on short notes. The finger or bow holds past the written
+            // release, so the tail overlaps the next onset; a same-pitch restrike still damps
+            // below. A pedaled note is governed by its ring, not by the finger, so it is left alone.
+            if (plan.Expression > 0)
+            {
+                for (int i = 0; i < realized.Length; i++)
+                {
+                    if (work[i].Pedaled) continue;
+                    Articulation art = notes[realized[i].Index].Articulation;
+                    long delta = art == Articulation.Legato ? HouseStyle.LegatoLengthPerMille - 1000L
+                        : art == Articulation.Accent ? HouseStyle.AccentLengthPerMille - 1000L : 0;
+                    if (delta == 0) continue;
+                    long scaled = delta * plan.Expression * response / 100L / 1000L;
+                    if (scaled <= 0) continue;
+                    RealizedNote note = realized[i];
+                    long span = note.EndSample - note.StartSample;
+                    System.Numerics.BigInteger wide = (System.Numerics.BigInteger)span * scaled / 1000L;
+                    if (wide > long.MaxValue - note.EndSample) wide = long.MaxValue - note.EndSample;
+                    long ext = (long)wide;
+                    if (ext <= 0) continue;
+                    note.EndSample += ext;
+                    note.DecayEndSample = note.EndSample;
+                    realized[i] = note;
+                }
             }
 
             // A restrike damps the previous piano note of the same pitch: the sounding end moves

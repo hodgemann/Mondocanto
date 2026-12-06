@@ -22,6 +22,21 @@ namespace Mondocanto
         /// </summary>
         public const int RubatoPerMilleAtExpression100 = 80;
 
+        /// <summary>Tenuto emphasis, in parts per thousand of velocity, when expression is 100.</summary>
+        public const int TenutoVelocityPerMille = 1050;
+
+        /// <summary>Agogic accent lengthening, in parts per thousand of the sounding span, when expression is 100.</summary>
+        public const int AccentLengthPerMille = 1060;
+
+        /// <summary>Legato overlap, in parts per thousand of the sounding span, when expression is 100.</summary>
+        public const int LegatoLengthPerMille = 1020;
+
+        /// <summary>Top-note voicing boost for a piano chord, in parts per thousand, when expression is 100.</summary>
+        public const int VoicingTopPerMille = 1120;
+
+        /// <summary>Inner-voice voicing cut for a piano chord, in parts per thousand, when expression is 100.</summary>
+        public const int VoicingInnerPerMille = 940;
+
         /// <summary>Lowest phrase share of the rubato budget, in parts per thousand.</summary>
         public const int PhraseGainMin = 500;
 
