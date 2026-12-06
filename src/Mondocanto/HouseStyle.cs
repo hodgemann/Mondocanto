@@ -57,6 +57,51 @@ namespace Mondocanto
         public const int RollGainSpan = 400;
 
         /// <summary>
+        /// Breath before a new phrase, in milliseconds, when expression is 100: the strings lift
+        /// the bow this long before the phrase's first onset, so the previous phrase's tail ends
+        /// early and real silence opens. The release fade tapers the tail into the gap.
+        /// </summary>
+        public const int BreathLiftMsStringsAtExpression100 = 90;
+
+        /// <summary>The horn's breath before a new phrase, in milliseconds, when expression is 100.</summary>
+        public const int BreathLiftMsHornAtExpression100 = 120;
+
+        /// <summary>
+        /// Bow bite on a phrase-start strings note: the bow grips and the tone rises this fast,
+        /// in milliseconds, to <see cref="BowBiteLevelPerMille"/>, then eases to full by the end
+        /// of the ordinary attack. It speaks sooner, never later.
+        /// </summary>
+        public const int BowBiteMs = 12;
+
+        /// <summary>How far the bow bite rises in <see cref="BowBiteMs"/>, in parts per thousand of full level.</summary>
+        public const int BowBiteLevelPerMille = 400;
+
+        /// <summary>
+        /// Spectral bloom on a phrase-start strings note, in milliseconds, when expression is
+        /// 100: the second partial reaches full weight this long after the attack. Each higher
+        /// partial takes <see cref="BloomStepMsAtExpression100"/> longer.
+        /// </summary>
+        public const int StringsBloomMsAtExpression100 = 40;
+
+        /// <summary>The horn's spectral bloom for the second partial, in milliseconds, when expression is 100.</summary>
+        public const int HornBloomMsAtExpression100 = 30;
+
+        /// <summary>Extra bloom time per partial above the second, in milliseconds, when expression is 100.</summary>
+        public const int BloomStepMsAtExpression100 = 10;
+
+        /// <summary>Where a blooming strings partial starts, in parts per thousand of its settled weight.</summary>
+        public const int StringsBloomFloorPerMille = 450;
+
+        /// <summary>Where a blooming horn partial starts, in parts per thousand of its settled weight.</summary>
+        public const int HornBloomFloorPerMille = 400;
+
+        /// <summary>Straight tone before the vibrato on a phrase-start strings note, in milliseconds, when expression is 100.</summary>
+        public const int VibratoStraightMsAtExpression100 = 50;
+
+        /// <summary>How long the vibrato takes to reach full depth after the straight tone, in milliseconds, when expression is 100.</summary>
+        public const int VibratoRampMsAtExpression100 = 150;
+
+        /// <summary>
         /// Per-voice mix gain before the bus volume. Several voices sum, then a tanh keeps the
         /// sample in range.
         /// </summary>

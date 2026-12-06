@@ -32,6 +32,17 @@ namespace Mondocanto
         public static void Add(Timbre timbre, int pitch, int velocity, long start, long end, int sampleRate,
             long cursor, int frames, float[]? dst, int offset, long decayEnd = -1)
         {
+            Add(timbre, pitch, velocity, start, end, sampleRate, cursor, frames, dst, offset, decayEnd, 0);
+        }
+
+        /// <summary>
+        /// Adds one note as above. <paramref name="breathPerMille"/> shapes a phrase-start strings
+        /// or horn note (bow bite, spectral bloom, vibrato onset); 0 is the page and renders exactly
+        /// as before. Piano and bell ignore it.
+        /// </summary>
+        public static void Add(Timbre timbre, int pitch, int velocity, long start, long end, int sampleRate,
+            long cursor, int frames, float[]? dst, int offset, long decayEnd, long breathPerMille)
+        {
             if (velocity <= 0 || sampleRate <= 0 || dst == null || frames <= 0) return;
             if (offset < 0 || frames > dst.Length - offset)
                 throw new ArgumentOutOfRangeException(nameof(offset), "Output slice is outside the destination buffer.");
@@ -47,16 +58,34 @@ namespace Mondocanto
             if (decay < dur) decay = dur;
             double gain = velocity / 127.0 * HouseStyle.VoiceGain;
             double freq = Frequency(pitch);
+            // The note's age uses the same arithmetic as its duration, with or without breath.
             for (long sample = overlapStart; sample < overlapEnd; sample++)
             {
                 double t = ((double)sample - (double)start) / sampleRate;
-                dst[offset + (int)(sample - from)] += (float)(gain * Wave(timbre, freq, t, dur, decay));
+                dst[offset + (int)(sample - from)] += (float)(gain * Wave(timbre, freq, t, dur, decay, breathPerMille));
             }
         }
 
         public static double Wave(Timbre timbre, double freq, double t, double duration)
         {
             return Wave(timbre, freq, t, duration, duration);
+        }
+
+        /// <summary>
+        /// One sample of a note whose phrase starts here. <paramref name="breathPerMille"/> 0 is
+        /// the page; 1000 is the house breath at expression 100. Piano and bell are struck and
+        /// ignore it.
+        /// </summary>
+        public static double Wave(Timbre timbre, double freq, double t, double duration, double decay, long breathPerMille)
+        {
+            if (breathPerMille <= 0) return Wave(timbre, freq, t, duration, decay);
+            double b = breathPerMille / 1000.0;
+            switch (timbre)
+            {
+                case Timbre.Strings: return BowedStrings(freq, t, duration, b);
+                case Timbre.Horn: return BreathedHorn(freq, t, duration, b);
+                default: return Wave(timbre, freq, t, duration, decay);
+            }
         }
 
         public static double Wave(Timbre timbre, double freq, double t, double duration, double decay)
@@ -110,6 +139,89 @@ namespace Mondocanto
                 weight += StringAmp[h - 1];
             }
             return attack * release * sum / weight;
+        }
+
+        /// <summary>
+        /// A bow start. The bow grips at once and the tone rises quickly to the bite level, then
+        /// eases to full by the end of the ordinary attack; the upper partials bloom in behind
+        /// the fundamental; the tone starts straight and the vibrato grows in afterwards.
+        /// </summary>
+        private static double BowedStrings(double freq, double t, double duration, double b)
+        {
+            double linear = t < 0.07 ? t / 0.07 : 1.0;
+            double biteTime = HouseStyle.BowBiteMs / 1000.0;
+            double biteLevel = HouseStyle.BowBiteLevelPerMille / 1000.0;
+            double bite;
+            if (t < biteTime) bite = biteLevel * t / biteTime;
+            else if (t < 0.07)
+            {
+                double x = (t - biteTime) / (0.07 - biteTime);
+                bite = biteLevel + (1.0 - biteLevel) * (1.0 - (1.0 - x) * (1.0 - x));
+            }
+            else bite = 1.0;
+            // Blend toward the bite as the breath grows; both reach full level at 70 ms.
+            double k = b < 1.0 ? b : 1.0;
+            double attack = (1.0 - k) * linear + k * bite;
+            double release = ReleaseEnvelope(t, duration, 0.1);
+            double straight = b * HouseStyle.VibratoStraightMsAtExpression100 / 1000.0;
+            double ramp = b * HouseStyle.VibratoRampMsAtExpression100 / 1000.0;
+            double basePhase = 2.0 * Math.PI * freq * (t + 0.003 * VibratoIntegral(t, straight, ramp));
+            double floor = HouseStyle.StringsBloomFloorPerMille / 1000.0;
+            double sum = 0, weight = 0;
+            for (int h = 1; h <= StringAmp.Length; h++)
+            {
+                sum += StringAmp[h - 1] * Bloom(h, t, b, HouseStyle.StringsBloomMsAtExpression100, floor) * Math.Sin(basePhase * h);
+                weight += StringAmp[h - 1];
+            }
+            return attack * release * sum / weight;
+        }
+
+        /// <summary>A breathed horn start: the upper partials bloom as the breath fills the tube.</summary>
+        private static double BreathedHorn(double freq, double t, double duration, double b)
+        {
+            double attack = t < 0.035 ? t / 0.035 : 1.0;
+            double release = ReleaseEnvelope(t, duration, 0.08);
+            double swell = t < duration * 0.25 ? 0.7 + 0.3 * (t / Math.Max(duration * 0.25, 0.0001)) : 1.0;
+            double floor = HouseStyle.HornBloomFloorPerMille / 1000.0;
+            double sum = 0, weight = 0;
+            for (int h = 1; h <= HornAmp.Length; h++)
+            {
+                sum += HornAmp[h - 1] * Bloom(h, t, b, HouseStyle.HornBloomMsAtExpression100, floor) * Math.Sin(2.0 * Math.PI * freq * h * t);
+                weight += HornAmp[h - 1];
+            }
+            return attack * release * swell * sum / weight;
+        }
+
+        /// <summary>
+        /// How far partial <paramref name="h"/> has bloomed at <paramref name="t"/>. The fundamental
+        /// is always full; higher partials rise linearly from <paramref name="floor"/>, each one later.
+        /// The weight normalisation stays fixed, so the note is a little quieter while it blooms.
+        /// </summary>
+        private static double Bloom(int h, double t, double b, int firstMs, double floor)
+        {
+            if (h <= 1) return 1.0;
+            double span = b * (firstMs + (h - 2) * HouseStyle.BloomStepMsAtExpression100) / 1000.0;
+            if (span <= 0 || t >= span) return 1.0;
+            return floor + (1.0 - floor) * t / span;
+        }
+
+        /// <summary>
+        /// The integral of depth(u) * sin(2*pi*5*u) from 0 to <paramref name="t"/>, where depth is 0
+        /// for the straight tone, ramps linearly to 1 over <paramref name="ramp"/>, then stays at 1.
+        /// With no straight tone and no ramp it is the page's (1 - cos) / omega, so the phase is a
+        /// pure function of the note's age and the instantaneous frequency stays exact.
+        /// </summary>
+        internal static double VibratoIntegral(double t, double straight, double ramp)
+        {
+            const double omega = 2.0 * Math.PI * 5.0;
+            if (t <= straight) return 0.0;
+            double rampEnd = straight + ramp;
+            if (ramp <= 0) return (Math.Cos(omega * straight) - Math.Cos(omega * t)) / omega;
+            double upTo = t < rampEnd ? t : rampEnd;
+            double inRamp = (-(upTo - straight) * Math.Cos(omega * upTo) / omega
+                + (Math.Sin(omega * upTo) - Math.Sin(omega * straight)) / (omega * omega)) / ramp;
+            if (t <= rampEnd) return inRamp;
+            return inRamp + (Math.Cos(omega * rampEnd) - Math.Cos(omega * t)) / omega;
         }
 
         private static double Horn(double freq, double t, double duration)

@@ -10,4 +10,7 @@
     <Copyright>Copyright 2026 🪿 MAXIMUM GOOSE LABORATORY</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Mondocanto.Tests" />
+  </ItemGroup>
 </Project>

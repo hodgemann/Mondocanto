@@ -21,7 +21,12 @@ namespace Mondocanto
         Voicing = 8,
         Tenuto = 16,
         Agogic = 32,
-        All = Rubato | Roll | Lead | Voicing | Tenuto | Agogic,
+        /// <summary>
+        /// Orchestral breath: a strings or horn voice lifts before each new phrase and its first
+        /// onset there speaks with a bow bite or breath bloom. Struck timbres do not breathe.
+        /// </summary>
+        Breath = 64,
+        All = Rubato | Roll | Lead | Voicing | Tenuto | Agogic | Breath,
     }
 
     /// <summary>How to read a score. Expression 0 is the page. Intensity chooses which voices enter.</summary>
@@ -55,6 +60,11 @@ namespace Mondocanto
         public long EndSample;
         /// <summary>Where the decay curve ends. A damped note keeps its pedaled decay past EndSample.</summary>
         public long DecayEndSample;
+        /// <summary>
+        /// Phrase-start shaping for a strings or horn note, in parts per thousand of the house
+        /// breath at expression 100. 0 is the page.
+        /// </summary>
+        public long BreathPerMille;
     }
 
     /// <summary>One performance of a score, in sample indexes measured from the start of the piece.</summary>
@@ -511,6 +521,9 @@ namespace Mondocanto
                 }
             }
 
+            if (plan.Expression > 0 && (plan.Gestures & HouseGestures.Breath) != 0)
+                Breathe(realized, phrases, plan, response);
+
             // A restrike damps the previous piano note of the same pitch: the sounding end moves
             // to the new attack while the decay curve keeps its pedaled length.
             for (int i = 0; i < realized.Length; i++)
@@ -540,6 +553,68 @@ namespace Mondocanto
             for (int i = 0; i < realized.Length; i++)
                 if (realized[i].EndSample > length) length = realized[i].EndSample;
             return new Realization { Notes = realized, BarSamples = barSamples, LengthSamples = length };
+        }
+
+        /// <summary>
+        /// Orchestral breath, in sample time after the legato and agogic tails. The first onset of
+        /// a strings or horn voice inside each phrase mark is a breath onset: its notes carry the
+        /// breath amount for the synth's bow bite and bloom, and the same voice's earlier notes
+        /// end the lift before the onset's earliest attack, so real silence opens before the
+        /// phrase. A note keeps at least one sample. Only the voice's own notes and the phrase
+        /// marks decide it, so voices entering at an intensity change cannot move it.
+        /// </summary>
+        private static void Breathe(RealizedNote[] realized, PhraseMark[] phrases, PerformancePlan plan, int response)
+        {
+            // Expression is an int and response at most 1000, so the amount fits a long.
+            long amount = (long)((System.Numerics.BigInteger)plan.Expression * response / 100);
+            if (amount <= 0) return;
+            var started = new Dictionary<int, HashSet<int>>();
+            // realized is in written order (tick, then pitch), so the first onset per phrase comes first.
+            int i = 0;
+            while (i < realized.Length)
+            {
+                int end = i + 1;
+                while (end < realized.Length && realized[end].Tick == realized[i].Tick) end++;
+                long tick = realized[i].Tick;
+                int winner = FindWinningPhrase(phrases, tick);
+                if (winner >= 0)
+                {
+                    for (int a = i; a < end; a++)
+                    {
+                        Timbre timbre = realized[a].Timbre;
+                        if (timbre != Timbre.Strings && timbre != Timbre.Horn) continue;
+                        int voice = realized[a].Voice;
+                        HashSet<int>? seen;
+                        if (!started.TryGetValue(voice, out seen)) { seen = new HashSet<int>(); started[voice] = seen; }
+                        if (!seen.Add(winner)) continue;
+                        // A new phrase for this voice: every note of the voice at this onset breathes.
+                        for (int c = i; c < end; c++)
+                            if (realized[c].Voice == voice) realized[c].BreathPerMille = amount;
+                        // The silence goes before the voice's earliest attack from here on: a lead
+                        // delay at this onset can let a note written later speak sooner.
+                        long anchor = long.MaxValue;
+                        for (int c = i; c < realized.Length; c++)
+                            if (realized[c].Voice == voice && realized[c].StartSample < anchor) anchor = realized[c].StartSample;
+                        int liftMs = timbre == Timbre.Horn ? HouseStyle.BreathLiftMsHornAtExpression100
+                            : HouseStyle.BreathLiftMsStringsAtExpression100;
+                        // A lift below one sample still ends an overlapping tail at the onset.
+                        System.Numerics.BigInteger lift = (System.Numerics.BigInteger)amount * plan.SampleRate * liftMs / 1000 / 1000;
+                        System.Numerics.BigInteger cut = anchor - lift;
+                        // Earlier notes of the voice, chosen by written tick so a rolled chord
+                        // cannot cut its own first tone.
+                        for (int p = 0; p < i; p++)
+                        {
+                            if (realized[p].Voice != voice) continue;
+                            long floor = realized[p].StartSample + 1;
+                            long newEnd = cut < floor ? floor : (long)cut;
+                            if (newEnd >= realized[p].EndSample) continue;
+                            realized[p].EndSample = newEnd;
+                            realized[p].DecayEndSample = newEnd;
+                        }
+                    }
+                }
+                i = end;
+            }
         }
 
         private static int FindWinningPhrase(PhraseMark[] phrases, long tick)

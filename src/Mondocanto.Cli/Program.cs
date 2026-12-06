@@ -30,7 +30,7 @@ internal static class Program
 
     private static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--isolate rubato|roll|lead|voicing|tenuto|agogic|all|none]";
+        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|all|none]";
         if (args.Length == 0)
         {
             stderr.WriteLine(usage);
@@ -129,6 +129,7 @@ internal static class Program
                 case "voicing": result |= HouseGestures.Voicing; break;
                 case "tenuto": result |= HouseGestures.Tenuto; break;
                 case "agogic": result |= HouseGestures.Agogic; break;
+                case "breath": result |= HouseGestures.Breath; break;
                 default: throw new ArgumentException("unknown gesture '" + part + "' in --isolate");
             }
         }

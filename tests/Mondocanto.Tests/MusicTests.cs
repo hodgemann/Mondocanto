@@ -1666,3 +1666,514 @@ public class SynthTests
         Assert.That(Math.Abs(beforeEnd), Is.LessThan(0.05));
     }
 }
+
+public class BreathTests
+{
+    // 60 bpm, 4 ticks per quarter, 1000 Hz: one tick is 250 samples.
+    private static Score Band()
+    {
+        return new Score
+        {
+            Id = "band",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 16,
+            Voices = new[]
+            {
+                new Voice { Id = "strings", Timbre = Timbre.Strings },
+                new Voice { Id = "horn", Timbre = Timbre.Horn },
+                new Voice { Id = "piano", Timbre = Timbre.Piano },
+                new Voice { Id = "bell", Timbre = Timbre.Bell },
+            },
+            Phrases = new[]
+            {
+                new PhraseMark { Start = 0, End = 8 },
+                new PhraseMark { Start = 8, End = 16 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 50, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 57, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 4, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 52, Start = 8, Duration = 8, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 59, Start = 8, Duration = 8, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 65, Start = 2, Duration = 2, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 67, Start = 4, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 69, Start = 8, Duration = 8, Velocity = 80 },
+                new ScoreNote { Voice = 2, Pitch = 72, Start = 0, Duration = 8, Velocity = 80 },
+                new ScoreNote { Voice = 2, Pitch = 74, Start = 8, Duration = 8, Velocity = 80 },
+                new ScoreNote { Voice = 3, Pitch = 84, Start = 8, Duration = 2, Velocity = 80 },
+            },
+        };
+    }
+
+    private static PerformancePlan Plan(int expression, HouseGestures gestures, int level = 0, int rate = 1000)
+        => new PerformancePlan(1, level, expression, rate) { Gestures = gestures };
+
+    private static Realization Play(Score score, PerformancePlan plan)
+    {
+        var issues = new List<string>();
+        Realization made = Performer.Realize(score, plan, issues);
+        Assert.That(issues, Is.Empty, string.Join("; ", issues));
+        return made;
+    }
+
+    private static RealizedNote Note(Realization made, int pitch)
+    {
+        foreach (RealizedNote note in made.Notes)
+            if (note.Pitch == pitch) return note;
+        Assert.Fail("missing pitch " + pitch);
+        return default;
+    }
+
+    [Test]
+    public void Breath_Is_The_Page_At_Expression_Zero_And_When_Off()
+    {
+        Realization page = Play(Band(), Plan(0, HouseGestures.All));
+        Realization off = Play(Band(), Plan(100, HouseGestures.None));
+        Realization offAll = Play(Band(), Plan(100, HouseGestures.All & ~HouseGestures.Breath));
+        foreach (Realization made in new[] { page, off, offAll })
+            foreach (RealizedNote note in made.Notes)
+                Assert.That(note.BreathPerMille, Is.EqualTo(0));
+        // Without breath the strings tail at tick 4 still runs to tick 8.
+        Assert.That(Note(page, 62).EndSample, Is.EqualTo(2000));
+        Assert.That(Note(off, 62).EndSample, Is.EqualTo(2000));
+    }
+
+    [Test]
+    public void First_Onset_Per_Phrase_Breathes_And_Struck_Voices_Do_Not()
+    {
+        Realization made = Play(Band(), Plan(100, HouseGestures.Breath));
+        // Strings: both dyad notes at each phrase start; the interior note does not.
+        Assert.That(Note(made, 50).BreathPerMille, Is.EqualTo(1000));
+        Assert.That(Note(made, 57).BreathPerMille, Is.EqualTo(1000));
+        Assert.That(Note(made, 62).BreathPerMille, Is.EqualTo(0));
+        Assert.That(Note(made, 52).BreathPerMille, Is.EqualTo(1000));
+        Assert.That(Note(made, 59).BreathPerMille, Is.EqualTo(1000));
+        // The horn enters mid-phrase: its first onset there still breathes.
+        Assert.That(Note(made, 65).BreathPerMille, Is.EqualTo(1000));
+        Assert.That(Note(made, 67).BreathPerMille, Is.EqualTo(0));
+        Assert.That(Note(made, 69).BreathPerMille, Is.EqualTo(1000));
+        Assert.That(Note(made, 72).BreathPerMille, Is.EqualTo(0));
+        Assert.That(Note(made, 74).BreathPerMille, Is.EqualTo(0));
+        Assert.That(Note(made, 84).BreathPerMille, Is.EqualTo(0));
+    }
+
+    [Test]
+    public void The_Lift_Opens_A_Gap_Before_The_Phrase_And_Keeps_The_Page_In_Time()
+    {
+        Realization page = Play(Band(), Plan(0, HouseGestures.All));
+        Realization made = Play(Band(), Plan(100, HouseGestures.Breath));
+        for (int i = 0; i < made.Notes.Length; i++)
+            Assert.That(made.Notes[i].StartSample, Is.EqualTo(page.Notes[i].StartSample));
+        // The tails that touched tick 8 (2000) end 90 ms (strings) and 120 ms (horn) early.
+        Assert.That(Note(made, 62).EndSample, Is.EqualTo(2000 - 90));
+        Assert.That(Note(made, 62).DecayEndSample, Is.EqualTo(2000 - 90));
+        Assert.That(Note(made, 67).EndSample, Is.EqualTo(2000 - 120));
+        // Earlier notes that already ended before the cut, the piano, and the new phrase are untouched.
+        Assert.That(Note(made, 50).EndSample, Is.EqualTo(1000));
+        Assert.That(Note(made, 65).EndSample, Is.EqualTo(1000));
+        Assert.That(Note(made, 72).EndSample, Is.EqualTo(2000));
+        Assert.That(Note(made, 52).EndSample, Is.EqualTo(4000));
+    }
+
+    [Test]
+    public void The_Lift_Scales_With_Expression_And_Intensity()
+    {
+        Realization half = Play(Band(), Plan(50, HouseGestures.Breath));
+        Assert.That(Note(half, 52).BreathPerMille, Is.EqualTo(500));
+        Assert.That(Note(half, 62).EndSample, Is.EqualTo(2000 - 45));
+        // Level 3 plays more in time: response 649 per mille.
+        Realization urgent = Play(Band(), Plan(100, HouseGestures.Breath, level: 3));
+        Assert.That(HouseStyle.IntensityResponse(3), Is.EqualTo(649));
+        Assert.That(Note(urgent, 52).BreathPerMille, Is.EqualTo(649));
+        Assert.That(Note(urgent, 62).EndSample, Is.EqualTo(2000 - 58));
+    }
+
+    [Test]
+    public void The_Lift_Cuts_A_Legato_Overlap_And_A_Short_Gap()
+    {
+        var score = Band();
+        score.Notes[2].Articulation = Articulation.Legato;   // strings 62 overlaps tick 8
+        Realization legato = Play(score, Plan(100, HouseGestures.Agogic));
+        Assert.That(Note(legato, 62).EndSample, Is.GreaterThan(2000));
+        Realization made = Play(score, Plan(100, HouseGestures.Agogic | HouseGestures.Breath));
+        Assert.That(Note(made, 62).EndSample, Is.EqualTo(2000 - 90));
+        // Horn 67 ends at tick 7 (1750), already before the 1880 cut: a long enough gap stays.
+        score.Notes[6].Duration = 3;
+        made = Play(score, Plan(100, HouseGestures.Breath));
+        Assert.That(Note(made, 67).EndSample, Is.EqualTo(1750));
+        // Ending 50 samples before the onset: a gap shorter than the lift widens to the lift.
+        // Twenty ticks per quarter (50 samples each): horn 67 ends at tick 39 = 1950.
+        score.Divisions = 20;
+        score.LengthTicks = 80;
+        foreach (ScoreNote note in score.Notes) { note.Start *= 5; note.Duration *= 5; }
+        foreach (PhraseMark phrase in score.Phrases) { phrase.Start *= 5; phrase.End *= 5; }
+        score.Notes[6].Start = 20;
+        score.Notes[6].Duration = 19;
+        Assert.That(Note(Play(score, Plan(0, HouseGestures.All)), 67).EndSample, Is.EqualTo(1950));
+        made = Play(score, Plan(100, HouseGestures.Breath));
+        Assert.That(Note(made, 67).EndSample, Is.EqualTo(2000 - 120));
+    }
+
+    [Test]
+    public void A_Rolled_Phrase_Start_Anchors_On_Its_First_Tone()
+    {
+        var score = new Score
+        {
+            Id = "rolled",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 16,
+            Voices = new[] { new Voice { Id = "strings", Timbre = Timbre.Strings } },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 8 }, new PhraseMark { Start = 8, End = 16 } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 0, Duration = 8, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 50, Start = 8, Duration = 8, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 57, Start = 8, Duration = 8, Velocity = 80 },
+            },
+        };
+        Realization made = Play(score, Plan(100, HouseGestures.Roll | HouseGestures.Breath, rate: 10000));
+        RealizedNote low = Note(made, 50), high = Note(made, 57);
+        Assert.That(high.StartSample, Is.GreaterThan(low.StartSample));
+        // The rolled dyad does not cut its own first tone; the previous phrase lifts before the first one.
+        Assert.That(low.EndSample, Is.EqualTo(40000));
+        Assert.That(high.EndSample, Is.EqualTo(40000 + (high.StartSample - low.StartSample)));
+        Assert.That(Note(made, 62).EndSample, Is.EqualTo(low.StartSample - 900));
+    }
+
+    [Test]
+    public void Nested_Phrases_Breathe_Once_Each()
+    {
+        var score = new Score
+        {
+            Id = "nested",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 12,
+            Voices = new[] { new Voice { Id = "strings", Timbre = Timbre.Strings } },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 12 }, new PhraseMark { Start = 4, End = 8 } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 4, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 8, Duration = 4, Velocity = 80 },
+            },
+        };
+        Realization made = Play(score, Plan(100, HouseGestures.Breath));
+        Assert.That(Note(made, 60).BreathPerMille, Is.EqualTo(1000));
+        Assert.That(Note(made, 62).BreathPerMille, Is.EqualTo(1000));
+        // Returning to the outer phrase is not a new phrase.
+        Assert.That(Note(made, 64).BreathPerMille, Is.EqualTo(0));
+        Assert.That(Note(made, 60).EndSample, Is.EqualTo(1000 - 90));
+        Assert.That(Note(made, 62).EndSample, Is.EqualTo(2000));
+    }
+
+    [Test]
+    public void A_Phraseless_Score_Does_Not_Breathe()
+    {
+        var score = Band();
+        score.Phrases = Array.Empty<PhraseMark>();
+        Realization made = Play(score, Plan(100, HouseGestures.Breath));
+        foreach (RealizedNote note in made.Notes) Assert.That(note.BreathPerMille, Is.EqualTo(0));
+        Assert.That(Note(made, 62).EndSample, Is.EqualTo(2000));
+    }
+
+    [Test]
+    public void A_Lift_Below_One_Sample_Still_Ends_An_Overlap_At_The_Onset()
+    {
+        Realization made = Play(Band(), Plan(1, HouseGestures.Breath, rate: 100));
+        Assert.That(Note(made, 52).BreathPerMille, Is.EqualTo(10));
+        Assert.That(Note(made, 62).EndSample, Is.EqualTo(200));
+        // At 100 Hz a tick is 25 samples: strings 62 written to tick 9 (225) overlaps the onset at 200.
+        var score = Band();
+        score.Notes[2].Duration = 5;
+        Assert.That(Note(Play(score, Plan(0, HouseGestures.All, rate: 100)), 62).EndSample, Is.EqualTo(225));
+        made = Play(score, Plan(1, HouseGestures.Breath, rate: 100));
+        Assert.That(Note(made, 62).EndSample, Is.EqualTo(200));
+    }
+
+    [Test]
+    public void The_Lift_Goes_Before_A_Later_Note_That_A_Lead_Lets_Speak_First()
+    {
+        // 100 ticks per quarter at 1 kHz: a tick is 10 samples. A priority-3 voice at the phrase
+        // start delays the strings onset by 3 x 20 = 60 samples; the strings note one tick later
+        // plays alone and speaks first, at 8010.
+        var score = new Score
+        {
+            Id = "lead-gap",
+            Divisions = 100,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 1600,
+            Voices = new[]
+            {
+                new Voice { Id = "strings", Timbre = Timbre.Strings },
+                new Voice { Id = "lead", Timbre = Timbre.Piano, Priority = 3 },
+            },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 800 }, new PhraseMark { Start = 800, End = 1600 } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 50, Start = 0, Duration = 800, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 55, Start = 800, Duration = 400, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 57, Start = 801, Duration = 400, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 72, Start = 800, Duration = 400, Velocity = 80 },
+            },
+        };
+        Realization made = Play(score, Plan(100, HouseGestures.Lead | HouseGestures.Breath));
+        Assert.That(Note(made, 55).StartSample, Is.EqualTo(8060));
+        Assert.That(Note(made, 57).StartSample, Is.EqualTo(8010));
+        Assert.That(Note(made, 55).BreathPerMille, Is.EqualTo(1000));
+        Assert.That(Note(made, 57).BreathPerMille, Is.EqualTo(0));
+        Assert.That(Note(made, 50).EndSample, Is.EqualTo(8010 - 90));
+    }
+
+    [TestCase(48000)]
+    [TestCase(int.MaxValue)]
+    public void Huge_Rate_And_Expression_Lift_Does_Not_Wrap(int rate)
+    {
+        Realization made = Play(Band(), Plan(int.MaxValue, HouseGestures.Breath, rate: rate));
+        foreach (RealizedNote note in made.Notes)
+        {
+            Assert.That(note.StartSample, Is.GreaterThanOrEqualTo(0));
+            Assert.That(note.EndSample, Is.GreaterThan(note.StartSample));
+        }
+        Assert.That(Note(made, 62).EndSample, Is.EqualTo(Note(made, 62).StartSample + 1));
+        Assert.That(Note(made, 52).EndSample, Is.GreaterThan(Note(made, 52).StartSample + 1));
+    }
+
+    [Test]
+    public void The_Vibrato_Integral_Is_The_Page_Without_Breath_And_Exact_With_It()
+    {
+        const double omega = 2 * Math.PI * 5;
+        for (int i = 0; i < 2000; i++)
+        {
+            double t = i / 4000.0;
+            Assert.That(Synth.VibratoIntegral(t, 0, 0), Is.EqualTo((1 - Math.Cos(omega * t)) / omega).Within(1e-15));
+        }
+        // Its derivative is depth(t) * sin(omega t): 0 for the straight tone, a linear ramp, then full.
+        const double straight = 0.05, ramp = 0.15, h = 1e-6;
+        for (int i = 1; i < 4000; i++)
+        {
+            double t = i / 10000.0;
+            double depth = t < straight ? 0 : Math.Min(1, (t - straight) / ramp);
+            double slope = (Synth.VibratoIntegral(t + h, straight, ramp) - Synth.VibratoIntegral(t - h, straight, ramp)) / (2 * h);
+            // A central difference straddling the ramp's corner errs by about h / (2 * ramp).
+            Assert.That(slope, Is.EqualTo(depth * Math.Sin(omega * t)).Within(1e-5), "t = " + t);
+        }
+        // No phase jump at either join.
+        foreach (double join in new[] { straight, straight + ramp })
+            Assert.That(Synth.VibratoIntegral(join + 1e-12, straight, ramp),
+                Is.EqualTo(Synth.VibratoIntegral(join - 1e-12, straight, ramp)).Within(1e-12));
+        Assert.That(Synth.VibratoIntegral(straight * 0.5, straight, ramp), Is.EqualTo(0));
+    }
+
+    [Test]
+    public void The_Prelude_Breathes_Into_Its_Second_Phrase()
+    {
+        Realization made = Play(Repertoire.LanternPrelude(), Plan(100, HouseGestures.All, level: 2, rate: 48000));
+        long strings64 = long.MaxValue;
+        foreach (RealizedNote note in made.Notes)
+        {
+            bool breathes = note.BreathPerMille > 0;
+            bool phraseStart = (note.Timbre == Timbre.Strings && (note.Tick == 0 || note.Tick == 64))
+                || (note.Timbre == Timbre.Horn && note.Tick == 64);
+            Assert.That(breathes, Is.EqualTo(phraseStart), "note " + note.Index);
+            if (note.Timbre == Timbre.Strings && note.Tick == 64) strings64 = Math.Min(strings64, note.StartSample);
+        }
+        long lift = (long)HouseStyle.IntensityResponse(2) * 48000 * HouseStyle.BreathLiftMsStringsAtExpression100 / 1000 / 1000;
+        foreach (RealizedNote note in made.Notes)
+            if (note.Timbre == Timbre.Strings && note.Tick == 48)
+                Assert.That(note.EndSample, Is.EqualTo(strings64 - lift));
+    }
+
+    [Test]
+    public void A_Breathing_Note_Mixes_The_Same_In_Chunks()
+    {
+        // At 4 kHz a tick is 1000 samples: 12000 frames cover the first phrase's bite, bloom and
+        // vibrato ramp, the lift at 8000 and the second phrase's start.
+        float[] whole = Mix(Band(), 12000, 12000, 4000);
+        float[] small = Mix(Band(), 12000, 100, 4000);
+        float[] uneven = Mix(Band(), 12000, 333, 4000);
+        Assert.That(small, Is.EqualTo(whole));
+        Assert.That(uneven, Is.EqualTo(whole));
+        // The mix really carries the breath: without it the same chunks sound different.
+        float[] plain = Mix(Band(), 12000, 333, 4000, HouseGestures.All & ~HouseGestures.Breath);
+        Assert.That(plain, Is.Not.EqualTo(whole));
+        float peak = 0;
+        foreach (float s in whole) peak = Math.Max(peak, Math.Abs(s));
+        Assert.That(peak, Is.GreaterThan(0.01f));
+    }
+
+    [Test]
+    public void Conductor_Carries_Breath_And_A_Sounding_Note_Keeps_It_Across_An_Intensity_Change()
+    {
+        // Bars every 8 ticks (2000 samples); phrases turn at tick 12 (3000).
+        var score = new Score
+        {
+            Id = "join",
+            Divisions = 4,
+            BeatsPerBar = 2,
+            TempoBpm = 60,
+            LengthTicks = 24,
+            Voices = new[]
+            {
+                new Voice { Id = "strings", Timbre = Timbre.Strings },
+                new Voice { Id = "bell", Timbre = Timbre.Bell, EnterAtLevel = 1 },
+            },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 12 }, new PhraseMark { Start = 12, End = 24 } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 12, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 12, Duration = 12, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 84, Start = 8, Duration = 2, Velocity = 80 },
+            },
+        };
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, Plan(100, HouseGestures.Breath));
+        Assert.That(Find(conductor, 60).BreathPerMille, Is.EqualTo(1000));
+        Assert.That(Find(conductor, 60).EndSample, Is.EqualTo(3000 - 90));
+        Assert.That(Find(conductor, 62).BreathPerMille, Is.EqualTo(1000));
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(1);
+        conductor.Mix(new float[2000], 1, 1f);
+        // Joined at 2000: the sounding note keeps its attack and breath; its end follows the
+        // new reading (response 847: a 76-sample lift). The next phrase start breathes anew.
+        Assert.That(Find(conductor, 84).StartSample, Is.EqualTo(2000));
+        Assert.That(Find(conductor, 60).BreathPerMille, Is.EqualTo(1000));
+        Assert.That(Find(conductor, 60).EndSample, Is.EqualTo(3000 - 76));
+        Assert.That(Find(conductor, 62).BreathPerMille, Is.EqualTo(847));
+    }
+
+    private static ScheduledNote Find(Conductor conductor, int pitch)
+    {
+        foreach (ScheduledNote n in conductor.Scheduled())
+            if (n.Pitch == pitch) return n;
+        Assert.Fail("missing pitch " + pitch);
+        return default;
+    }
+
+    private static float[] Mix(Score score, int frames, int chunk, int rate, HouseGestures gestures = HouseGestures.All)
+    {
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, Plan(100, gestures, rate: rate));
+        var mixed = new float[frames];
+        var buffer = new float[chunk];
+        for (int at = 0; at < frames; at += chunk)
+        {
+            int n = Math.Min(chunk, frames - at);
+            if (n != chunk) buffer = new float[n];
+            conductor.Mix(buffer, 1, 1f);
+            Array.Copy(buffer, 0, mixed, at, n);
+        }
+        return mixed;
+    }
+
+    // Projection of a window onto one harmonic; the window holds whole periods of the fundamental.
+    private static double Partial(Func<double, double> wave, double freq, int h, double from, double to, int rate)
+    {
+        double re = 0, im = 0;
+        int n = 0;
+        for (long i = (long)Math.Round(from * rate); i < (long)Math.Round(to * rate); i++, n++)
+        {
+            double t = (double)i / rate;
+            double s = wave(t);
+            re += s * Math.Cos(2 * Math.PI * freq * h * t);
+            im += s * Math.Sin(2 * Math.PI * freq * h * t);
+        }
+        return 2 * Math.Sqrt(re * re + im * im) / n;
+    }
+
+    private static double Brightness(Func<double, double> wave, double freq, double from, double to)
+    {
+        double upper = 0;
+        for (int h = 2; h <= 5; h++) upper += Partial(wave, freq, h, from, to, 48000);
+        return upper / Partial(wave, freq, 1, from, to, 48000);
+    }
+
+    [TestCase(Timbre.Strings)]
+    [TestCase(Timbre.Horn)]
+    public void A_Breath_Start_Blooms_Dark_To_Bright(Timbre timbre)
+    {
+        // A fade scales every partial alike, so it cannot pass this: only the ratio is measured.
+        Func<double, double> page = t => Synth.Wave(timbre, 200, t, 1.0, 1.0);
+        Func<double, double> breath = t => Synth.Wave(timbre, 200, t, 1.0, 1.0, 1000);
+        Assert.That(Brightness(breath, 200, 0.010, 0.030), Is.LessThan(Brightness(page, 200, 0.010, 0.030) * 0.85));
+        Assert.That(Brightness(breath, 200, 0.300, 0.320), Is.EqualTo(Brightness(page, 200, 0.300, 0.320)).Within(2).Percent);
+    }
+
+    [Test]
+    public void The_Bow_Bite_Speaks_Sooner_Not_Later()
+    {
+        double pageEnergy = 0, biteEnergy = 0;
+        for (int i = 240; i < 720; i++)
+        {
+            double t = i / 48000.0;
+            double a = Synth.Wave(Timbre.Strings, 200, t, 1.0, 1.0);
+            double b = Synth.Wave(Timbre.Strings, 200, t, 1.0, 1.0, 1000);
+            pageEnergy += a * a;
+            biteEnergy += b * b;
+        }
+        Assert.That(biteEnergy, Is.GreaterThan(pageEnergy * 1.5));
+    }
+
+    [TestCase(Timbre.Strings, 0)]
+    [TestCase(Timbre.Horn, 0)]
+    [TestCase(Timbre.Piano, 1000)]
+    [TestCase(Timbre.Bell, 1000)]
+    public void Breath_Zero_And_Struck_Timbres_Are_The_Page(Timbre timbre, long breath)
+    {
+        for (int i = 0; i < 4800; i += 7)
+        {
+            double t = i / 48000.0;
+            Assert.That(Synth.Wave(timbre, 220, t, 0.1, 0.1, breath), Is.EqualTo(Synth.Wave(timbre, 220, t, 0.1, 0.1)));
+        }
+        var plain = new float[4800];
+        var shaped = new float[4800];
+        Synth.Add(timbre, 57, 90, 0, 4800, 48000, 0, 4800, plain, 0);
+        Synth.Add(timbre, 57, 90, 0, 4800, 48000, 0, 4800, shaped, 0, -1, breath);
+        Assert.That(shaped, Is.EqualTo(plain));
+    }
+
+    [TestCase(Timbre.Strings)]
+    [TestCase(Timbre.Horn)]
+    public void A_Breath_Start_Has_No_Clicks(Timbre timbre)
+    {
+        // A phase or envelope jump at the straight-tone, vibrato-ramp or bloom boundaries would
+        // show as a sample step far above the steady tone's.
+        double pageStep = 0, breathStep = 0;
+        double prevA = 0, prevB = 0;
+        for (int i = 1; i < 24000; i++)
+        {
+            double t = i / 48000.0;
+            double a = Synth.Wave(timbre, 440, t, 0.5, 0.5);
+            double b = Synth.Wave(timbre, 440, t, 0.5, 0.5, 1000);
+            pageStep = Math.Max(pageStep, Math.Abs(a - prevA));
+            breathStep = Math.Max(breathStep, Math.Abs(b - prevB));
+            prevA = a;
+            prevB = b;
+        }
+        Assert.That(breathStep, Is.LessThanOrEqualTo(pageStep * 1.05));
+    }
+
+    [Test]
+    public void A_Huge_Breath_Stays_Finite()
+    {
+        var dst = new float[4800];
+        Synth.Add(Timbre.Strings, 57, 127, 0, 4800, 48000, 0, 4800, dst, 0, -1, (long)int.MaxValue * 10);
+        Synth.Add(Timbre.Horn, 57, 127, 0, 4800, 48000, 0, 4800, dst, 0, -1, long.MaxValue);
+        float peak = 0;
+        foreach (float s in dst)
+        {
+            Assert.That(float.IsFinite(s), Is.True);
+            peak = Math.Max(peak, Math.Abs(s));
+        }
+        Assert.That(peak, Is.GreaterThan(0.01f));
+    }
+}

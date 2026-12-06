@@ -17,6 +17,8 @@ namespace Mondocanto
         public long StartSample;
         public long EndSample;
         public long DecayEndSample;
+        /// <summary>Phrase-start shaping for a strings or horn note; 0 is the page.</summary>
+        public long BreathPerMille;
     }
 
     /// <summary>The pieces in playback order. Removing an id drops every copy of it. Skip wraps.</summary>
@@ -424,7 +426,7 @@ namespace Mondocanto
                 // scheduled after a note on a later tick. Skip this note and keep going.
                 if (note.StartSample >= to || note.EndSample <= cursor) continue;
                 Synth.Add(note.Timbre, note.Pitch, note.Velocity, note.StartSample, note.EndSample,
-                    _plan.SampleRate, cursor, chunk, _mono, offset, note.DecayEndSample);
+                    _plan.SampleRate, cursor, chunk, _mono, offset, note.DecayEndSample, note.BreathPerMille);
             }
         }
 
@@ -544,6 +546,7 @@ namespace Mondocanto
                 StartSample = note.StartSample + shift,
                 EndSample = note.EndSample + shift,
                 DecayEndSample = decayEnd,
+                BreathPerMille = note.BreathPerMille,
             };
         }
     }

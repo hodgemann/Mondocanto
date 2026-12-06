@@ -1,4 +1,4 @@
-# Mondocanto 0.3.0
+# Mondocanto 0.4.0
 
 One performer for a written score.
 
@@ -35,7 +35,8 @@ gestures are identity. Expression 100 is the full house reading — each phrase 
 and ritards into the cadence, chords roll upward from low to high (40 ms before the phrase's
 own share), the melody speaks ahead of the accompaniment, piano chords are voiced top-bright
 and inner-soft, tenuto notes lean, and accents and legato hold a little past the written
-release. A higher expression scales the same reading further; there is no upper cap.
+release. Strings and horn breathe between phrases: they lift before each new phrase and its
+first note speaks with a bow bite or a breath bloom. A higher expression scales the same reading further; there is no upper cap.
 
 Intensity chooses which voices play. Each voice names the level at which it enters. Higher
 intensity also plays closer to the page.
@@ -47,7 +48,7 @@ rolls its chords.
 ## Gestures
 
 The interpretive gestures are flags on `PerformancePlan.Gestures` (`HouseGestures`): Rubato,
-Roll, Lead, Voicing, Tenuto and Agogic. The default is All. Written marks — tempo, pedal,
+Roll, Lead, Voicing, Tenuto, Agogic and Breath. The default is All. Written marks — tempo, pedal,
 phrase dynamics, articulation — are the page and always apply.
 
 `--isolate` renders a subset for listening comparisons, comma-separated:
@@ -56,6 +57,7 @@ phrase dynamics, articulation — are the page and always apply.
 --isolate lead              # melody lead only, scaled by --expression
 --isolate roll              # chord roll only
 --isolate voicing,tenuto,agogic
+--isolate breath            # strings and horn breath between phrases
 --isolate none              # the page with no interpretive gesture
 ```
 
@@ -63,6 +65,28 @@ At expression 100 and intensity response 1000 (level 0) the melody lead is 20 ms
 rank. Higher intensity plays closer to the page and scales the lead down, so for a clean
 timing series use level 0: `--isolate lead --level 0 --expression 50/200/600` gives
 10/40/120 ms per rank — a series for judging which timing scale is perceptually relevant.
+
+### Breath
+
+Breath is heard as how a phrase starts, not as a later attack. The first onset of a strings
+or horn voice inside each phrase mark is a breath onset; piano and bell are struck and never
+breathe, and notes outside every phrase mark do not either. At expression 100 and level 0:
+
+- **The lift.** The same voice's earlier notes end before its earliest attack in the new
+  phrase: 90 ms for
+  strings, 120 ms for horn. The release fade tapers the tail, then there is real silence. A
+  legato or accent tail that overlapped the phrase start is cut the same way. A note keeps at
+  least one sample, so a very large expression can leave a short note almost nothing.
+- **The bow bite (strings).** The bow grips: the tone rises to 40 % in 12 ms, then eases to
+  full by 70 ms, the same moment the page's attack reaches full. It speaks sooner, not later.
+- **The bloom.** The upper partials start at 45 % (strings) or 40 % (horn) of their weight
+  and catch up behind the fundamental, 40–70 ms for strings and 30–60 ms for horn, so the note
+  turns from dark to bright.
+- **The vibrato onset (strings).** 50 ms of straight tone, then the vibrato grows to full depth
+  over 150 ms.
+
+The lift and the bloom scale with expression and with the intensity response; the bite reaches
+its full shape at expression 100. Expression 0, or Breath isolated out, renders exactly the page.
 
 Skip and remove follow `Conductor.Skip` and `Conductor.Remove`. The conductor copies the
 list it is given.
