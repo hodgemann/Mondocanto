@@ -71,6 +71,8 @@ namespace Mondocanto
         /// breath at expression 100. 0 is the page.
         /// </summary>
         public long BreathPerMille;
+        /// <summary>The sounding end before a restrike of the same piano key damped it.</summary>
+        public long UndampedEndSample;
     }
 
     /// <summary>One performance of a score, in sample indexes measured from the start of the piece.</summary>
@@ -565,6 +567,9 @@ namespace Mondocanto
 
             if (plan.Expression > 0 && (plan.Gestures & HouseGestures.Breath) != 0)
                 Breathe(realized, phrases, plan, response);
+
+            // The conductor re-damps a key when a bar-line change adds or drops its restrike.
+            for (int i = 0; i < realized.Length; i++) realized[i].UndampedEndSample = realized[i].EndSample;
 
             // A restrike damps the previous piano note of the same pitch: the sounding end moves
             // to the new attack while the decay curve keeps its pedaled length.

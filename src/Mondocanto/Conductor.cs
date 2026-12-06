@@ -19,6 +19,17 @@ namespace Mondocanto
         public long DecayEndSample;
         /// <summary>Phrase-start shaping for a strings or horn note; 0 is the page.</summary>
         public long BreathPerMille;
+        /// <summary>The sounding end before a restrike of the same piano key damped it.</summary>
+        public long UndampedEndSample;
+        /// <summary>
+        /// The end the note's envelope was shaped for when a bar-line join first changed its end;
+        /// at or before <see cref="StartSample"/> when no join has.
+        /// </summary>
+        public long ShapeEndSample;
+        /// <summary>The bar sample where a join last spliced the release; at or before the attack when none.</summary>
+        public long JoinSample;
+        /// <summary>The release level the note had at <see cref="JoinSample"/>, from 0 to 1.</summary>
+        public double JoinLevel;
     }
 
     /// <summary>The pieces in playback order. Removing an id drops every copy of it. Skip wraps.</summary>
@@ -384,7 +395,7 @@ namespace Mondocanto
                 _end = heldEnd;
                 return;
             }
-            List<ScheduledNote> kept = Join(before, made, shift, barAt, barTick);
+            List<ScheduledNote> kept = Join(before, made, shift, barAt, barTick, _plan.SampleRate, _plan.Expression <= 0);
             kept.Sort(delegate (ScheduledNote a, ScheduledNote b)
             {
                 int cmp = a.StartSample.CompareTo(b.StartSample);
@@ -411,43 +422,56 @@ namespace Mondocanto
         /// from the bar on follow the new reading. <paramref name="made"/> fits after
         /// <paramref name="shift"/>.
         /// </summary>
-        private static List<ScheduledNote> Join(ScheduledNote[] before, Realization made, long shift, long barAt, long barTick)
+        internal static List<ScheduledNote> Join(ScheduledNote[] before, Realization made, long shift, long barAt, long barTick,
+            int sampleRate, bool page)
         {
             var kept = new List<ScheduledNote>();
-            var moved = new List<int>();
+            // For each kept note: where it came from, and the end it wants before piano damping.
+            var held = new List<int>();
+            var heldOld = new List<ScheduledNote>();
+            var heldNewEnd = new List<long>();
+            var heldUndamped = new List<long>();
+            var newByIndex = new Dictionary<int, int>();
+            for (int n = 0; n < made.Notes.Length; n++)
+                if (!newByIndex.ContainsKey(made.Notes[n].Index)) newByIndex[made.Notes[n].Index] = n;
             for (int i = 0; i < before.Length; i++)
             {
                 ScheduledNote old = before[i];
                 if (old.Tick >= barTick) continue;
+                int n;
+                bool found = newByIndex.TryGetValue(old.Index, out n);
                 if (old.StartSample < barAt)
                 {
-                    // A note that sounded up to the bar is still held: when the new reading still
-                    // plays it, a restrike on the bar that the new reading drops must not cut it.
-                    // A note whose own voice leaves keeps the end it had, damped or not.
+                    // A note that sounded up to the bar is still held. It keeps its attack; its end
+                    // follows the new reading when its voice still plays, and is settled below.
                     if (old.EndSample >= barAt)
                     {
-                        // A note already sounding keeps its attack, but its end follows the new
-                        // reading: a damped pedal note must meet its restrike on the new tempo map.
-                        ScheduledNote joined = old;
-                        for (int n = 0; n < made.Notes.Length; n++)
+                        long newEnd = old.EndSample;
+                        long undamped = old.UndampedEndSample > old.StartSample ? old.UndampedEndSample : old.EndSample;
+                        if (found)
                         {
-                            if (made.Notes[n].Index != old.Index) continue;
-                            long newEnd = made.Notes[n].EndSample + shift;
-                            long newDecay = AddRing(made.Notes[n].DecayEndSample, shift);
-                            // An end exactly on the bar is "stop now", not a retroactive cut.
-                            if (newEnd >= barAt) joined.EndSample = newEnd;
-                            if (newDecay >= barAt) joined.DecayEndSample = newDecay;
-                            break;
+                            // The new reading's ends hold even when they fall before the kept attack.
+                            newEnd = made.Notes[n].EndSample + shift;
+                            long again = AddRing(made.Notes[n].UndampedEndSample, shift);
+                            // A note whose own end has passed (a fired damper, or a cut an earlier
+                            // join made) is only finishing its release: no reading revives it.
+                            if (undamped < barAt)
+                            {
+                                if (again > undamped) again = undamped;
+                                if (newEnd > undamped) newEnd = undamped;
+                            }
+                            undamped = again;
                         }
-                        kept.Add(joined);
+                        held.Add(kept.Count);
+                        heldOld.Add(old);
+                        heldNewEnd.Add(newEnd);
+                        heldUndamped.Add(undamped);
+                        kept.Add(old);
                     }
                     continue;
                 }
                 // Written before the bar, but the old reading has not sounded it yet.
-                RealizedNote replay = default;
-                bool found = false;
-                for (int n = 0; n < made.Notes.Length; n++)
-                    if (made.Notes[n].Index == old.Index) { replay = made.Notes[n]; found = true; break; }
+                RealizedNote replay = found ? made.Notes[n] : default;
                 if (found && replay.EndSample > replay.StartSample)
                 {
                     long replayStart = replay.StartSample + shift;
@@ -459,15 +483,14 @@ namespace Mondocanto
                     // The new reading wanted it before the bar: it sounds at the bar line, the
                     // soonest it still can, with the new reading's length. Keeping the old,
                     // later attack would let a note written after it sound first. The move is less
-                    // than a bar, and its sounding end saturates like a ring tail: a restrike
-                    // below cuts it where the new reading has it.
+                    // than a bar, and its ends saturate like a ring tail.
                     // Both are sample times at or after zero, so the difference fits.
                     long moveBy = barAt - replay.StartSample;
                     ScheduledNote atBar = FromRealization(replay, shift);
                     atBar.StartSample = barAt;
                     atBar.EndSample = AddRing(replay.EndSample, moveBy);
                     atBar.DecayEndSample = AddRing(replay.DecayEndSample, moveBy);
-                    moved.Add(kept.Count);
+                    atBar.UndampedEndSample = AddRing(replay.UndampedEndSample, moveBy);
                     kept.Add(atBar);
                     continue;
                 }
@@ -482,28 +505,108 @@ namespace Mondocanto
                 if (start < barAt || note.EndSample + shift <= start) continue;
                 kept.Add(FromRealization(note, shift));
             }
-            // A note moved to the bar line is a new attack: a restrike of the same piano key damps
-            // the earlier note at the later attack, as the performer does, and the decay curve
-            // keeps its length.
-            for (int m = 0; m < moved.Count; m++)
+
+            // Piano damping, settled once every attack is final: a key sounds to its undamped end
+            // or to the next attack of the same key, whichever is first, as the performer does.
+            // An attack that already sounded before the bar still counts; one the join dropped or
+            // moved no longer does. Notes from the bar on keep the new reading's own damping
+            // unless a join attack changes it.
+            var pianoAttacks = new Dictionary<int, List<long>>();
+            for (int i = 0; i < before.Length; i++)
+                if (before[i].Timbre == Timbre.Piano && before[i].StartSample < barAt) AddAttack(pianoAttacks, before[i]);
+            for (int i = 0; i < kept.Count; i++)
+                if (kept[i].Timbre == Timbre.Piano && kept[i].StartSample >= barAt) AddAttack(pianoAttacks, kept[i]);
+            // A soundless key from the bar on still damps, as it does in the performer.
+            for (int i = 0; i < made.Notes.Length; i++)
             {
-                int a = moved[m];
-                for (int i = 0; i < kept.Count; i++)
+                RealizedNote note = made.Notes[i];
+                if (note.Timbre != Timbre.Piano || note.Tick < barTick) continue;
+                long start = note.StartSample + shift;
+                if (start >= barAt && note.EndSample + shift <= start)
+                    AddAttack(pianoAttacks, FromRealization(note, shift));
+            }
+            var undampedOf = new long[kept.Count];
+            for (int i = 0; i < kept.Count; i++)
+                undampedOf[i] = kept[i].UndampedEndSample > kept[i].StartSample ? kept[i].UndampedEndSample : kept[i].EndSample;
+            for (int h = 0; h < held.Count; h++) undampedOf[held[h]] = heldUndamped[h];
+            var damped = new long[kept.Count];
+            for (int i = 0; i < kept.Count; i++)
+            {
+                damped[i] = kept[i].EndSample;
+                if (kept[i].Timbre != Timbre.Piano) continue;
+                long next = NextAttack(pianoAttacks, kept[i].Pitch, kept[i].StartSample, long.MaxValue);
+                damped[i] = next < undampedOf[i] ? next : undampedOf[i];
+            }
+            for (int i = 0; i < kept.Count; i++)
+            {
+                if (kept[i].StartSample < barAt || kept[i].Timbre != Timbre.Piano) continue;
+                ScheduledNote note = kept[i];
+                note.EndSample = damped[i];
+                kept[i] = note;
+            }
+
+            // A held note: the new end, never before the bar (the new reading may have ended it
+            // already). Its envelope continues from the level it has at the bar: a cut releases at
+            // the timbre's own slope, an extension rises back from where the release stood. The
+            // page (expression 0) keeps exact ends instead.
+            for (int h = 0; h < held.Count; h++)
+            {
+                int k = held[h];
+                ScheduledNote old = heldOld[h];
+                long target = old.Timbre == Timbre.Piano ? damped[k] : heldNewEnd[h];
+                if (target < barAt) target = barAt;
+                long end = target;
+                double level = Synth.ReleaseAt(old, sampleRate, barAt);
+                if (!page && target != old.EndSample)
                 {
-                    if (i == a || kept[i].Timbre != Timbre.Piano || kept[a].Timbre != Timbre.Piano
-                        || kept[i].Pitch != kept[a].Pitch) continue;
-                    int early = kept[i].StartSample < kept[a].StartSample ? i : kept[a].StartSample < kept[i].StartSample ? a : -1;
-                    if (early < 0) continue;
-                    int late = early == i ? a : i;
-                    if (kept[late].StartSample < kept[early].EndSample)
-                    {
-                        ScheduledNote damped = kept[early];
-                        damped.EndSample = kept[late].StartSample;
-                        kept[early] = damped;
-                    }
+                    long shapeEnd = Synth.IsJoined(old) ? old.ShapeEndSample : old.EndSample;
+                    double fade = Synth.FadeSamples(old.Timbre, old.StartSample, shapeEnd, sampleRate);
+                    double tail = Math.Ceiling(fade * level);
+                    // At the end of 64-bit time the tail saturates, like a ring tail.
+                    long floor = tail >= long.MaxValue - barAt ? long.MaxValue : barAt + (long)tail;
+                    if (end < floor) end = floor;
+                    // A shorter end never outlasts the release already under way.
+                    if (target <= old.EndSample && end > old.EndSample) end = old.EndSample;
                 }
+                ScheduledNote joined = kept[k];
+                // A damper that has already fired stays down: the note remembers it, so a later
+                // join cannot lift it after the restrike itself has left the schedule.
+                long remembered = heldUndamped[h];
+                if (old.Timbre == Timbre.Piano)
+                {
+                    long fired = NextAttack(pianoAttacks, old.Pitch, old.StartSample, barAt);
+                    if (fired < remembered) remembered = fired;
+                }
+                joined.UndampedEndSample = remembered < barAt ? barAt : remembered;
+                if (end != old.EndSample)
+                {
+                    // The shape is the one the note was attacked with; the decay curve is the strike's.
+                    if (!Synth.IsJoined(old)) joined.ShapeEndSample = old.EndSample;
+                    joined.JoinSample = barAt;
+                    joined.JoinLevel = level;
+                    joined.EndSample = end;
+                }
+                kept[k] = joined;
             }
             return kept;
+        }
+
+        /// <summary>The first attack of <paramref name="pitch"/> after <paramref name="after"/> and before <paramref name="before"/>, else long.MaxValue.</summary>
+        private static long NextAttack(Dictionary<int, List<long>> attacks, int pitch, long after, long before)
+        {
+            long next = long.MaxValue;
+            List<long>? list;
+            if (attacks.TryGetValue(pitch, out list))
+                for (int a = 0; a < list.Count; a++)
+                    if (list[a] > after && list[a] < before && list[a] < next) next = list[a];
+            return next;
+        }
+
+        private static void AddAttack(Dictionary<int, List<long>> attacks, ScheduledNote note)
+        {
+            List<long>? list;
+            if (!attacks.TryGetValue(note.Pitch, out list)) { list = new List<long>(); attacks[note.Pitch] = list; }
+            list.Add(note.StartSample);
         }
 
         private int BarIndexAt(long cursor)
@@ -529,8 +632,7 @@ namespace Mondocanto
                 // Written order is not start-sample order: a rolled chord tone can be
                 // scheduled after a note on a later tick. Skip this note and keep going.
                 if (note.StartSample >= to || note.EndSample <= cursor) continue;
-                Synth.Add(note.Timbre, note.Pitch, note.Velocity, note.StartSample, note.EndSample,
-                    _plan.SampleRate, cursor, chunk, _mono, offset, note.DecayEndSample, note.BreathPerMille);
+                Synth.Add(note, _plan.SampleRate, cursor, chunk, _mono, offset);
             }
         }
 
@@ -691,6 +793,7 @@ namespace Mondocanto
                 EndSample = note.EndSample + shift,
                 DecayEndSample = decayEnd,
                 BreathPerMille = note.BreathPerMille,
+                UndampedEndSample = AddRing(note.UndampedEndSample, shift),
             };
         }
     }

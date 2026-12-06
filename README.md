@@ -1,4 +1,4 @@
-# Mondocanto 0.6.1
+# Mondocanto 0.6.2
 
 One performer for a written score.
 
@@ -47,6 +47,14 @@ intensity also plays closer to the page. The conductor changes intensity at the 
 a note already sounding keeps its attack, and a note written before the bar that has not sounded
 yet follows the new reading. If the new reading wanted it before the bar, it sounds on the bar
 line, so a hand never plays its notes out of written order across the change.
+
+A note already sounding at the bar keeps the shape its strike or bow gave it: the decay curve,
+the horn swell and the length of its release fade do not change. Its end follows the new reading,
+but never before the bar line. A note the new reading cuts releases from the level it has on the
+bar, at the instrument's own fade (piano and bell 15 ms, horn 80 ms, strings 100 ms, or half a short
+note), so it never clicks off. A piano key whose restrike leaves with the change is no longer
+damped: it rises back from where its damper had brought it over the same fade and rings to its
+own end. Expression 0 keeps the page's exact damper on the bar.
 
 The only bound on a score's length is the array that holds its tempo map: one element per tick
 plus one, at most 0x7FFFFFC7 (2,147,483,591) elements, the .NET 6+ array limit. A longer score

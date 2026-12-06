@@ -66,6 +66,99 @@ namespace Mondocanto
             }
         }
 
+        /// <summary>
+        /// Adds one scheduled note. A note no join has changed renders exactly as the overloads
+        /// above. A joined note keeps the shape it was attacked with (release fade length, horn
+        /// swell, bell decay, piano decay floor) from <see cref="ScheduledNote.ShapeEndSample"/>;
+        /// from <see cref="ScheduledNote.JoinSample"/> on its release multiplier starts at
+        /// <see cref="ScheduledNote.JoinLevel"/>, rises back to full over the fade, and falls to
+        /// zero at the new end at the timbre's own release slope.
+        /// </summary>
+        public static void Add(in ScheduledNote note, int sampleRate, long cursor, int frames, float[]? dst, int offset)
+        {
+            if (!IsJoined(note))
+            {
+                Add(note.Timbre, note.Pitch, note.Velocity, note.StartSample, note.EndSample, sampleRate,
+                    cursor, frames, dst, offset, note.DecayEndSample, note.BreathPerMille);
+                return;
+            }
+            if (note.Velocity <= 0 || sampleRate <= 0 || dst == null || frames <= 0) return;
+            if (offset < 0 || frames > dst.Length - offset)
+                throw new ArgumentOutOfRangeException(nameof(offset), "Output slice is outside the destination buffer.");
+            long start = note.StartSample;
+            long end = note.EndSample;
+            long from = cursor;
+            long to = cursor > long.MaxValue - frames ? long.MaxValue : cursor + frames;
+            long overlapStart = from > start ? from : start;
+            long overlapEnd = to < end ? to : end;
+            if (overlapEnd <= overlapStart) return;
+            double dur = ShapeSeconds(note, sampleRate);
+            long ring = note.DecayEndSample < 0 ? note.ShapeEndSample : note.DecayEndSample;
+            double decay = ((double)ring - (double)start) / sampleRate;
+            if (decay < dur) decay = dur;
+            double gain = note.Velocity / 127.0 * HouseStyle.VoiceGain;
+            double freq = Frequency(note.Pitch);
+            for (long sample = overlapStart; sample < overlapEnd; sample++)
+            {
+                double t = ((double)sample - (double)start) / sampleRate;
+                double release = JoinedRelease(note, sampleRate, sample, t, dur);
+                dst[offset + (int)(sample - from)] += (float)(gain * Shaped(note.Timbre, freq, t, dur, decay, note.BreathPerMille, release));
+            }
+        }
+
+        /// <summary>True when a join has spliced this note's release.</summary>
+        internal static bool IsJoined(in ScheduledNote note)
+        {
+            return note.JoinSample > note.StartSample && note.ShapeEndSample > note.StartSample;
+        }
+
+        /// <summary>
+        /// The release multiplier the note has at <paramref name="sample"/>, with the arithmetic
+        /// its rendering uses. A join reads it to continue the envelope from where it stands.
+        /// </summary>
+        internal static double ReleaseAt(in ScheduledNote note, int sampleRate, long sample)
+        {
+            double t = ((double)sample - (double)note.StartSample) / sampleRate;
+            if (!IsJoined(note))
+            {
+                double dur = ((double)note.EndSample - (double)note.StartSample) / sampleRate;
+                if (dur <= 0) dur = 1.0 / sampleRate;
+                return ReleaseEnvelope(t, dur, MaxFade(note.Timbre));
+            }
+            return JoinedRelease(note, sampleRate, sample, t, ShapeSeconds(note, sampleRate));
+        }
+
+        /// <summary>
+        /// The release fade, in samples, of a note attacked to end at <paramref name="shapeEnd"/>:
+        /// the shortest a join may stop it in without a step, from full level.
+        /// </summary>
+        internal static double FadeSamples(Timbre timbre, long start, long shapeEnd, int sampleRate)
+        {
+            double dur = ((double)shapeEnd - (double)start) / sampleRate;
+            if (dur <= 0) dur = 1.0 / sampleRate;
+            return Math.Min(MaxFade(timbre), dur * 0.5) * sampleRate;
+        }
+
+        private static double ShapeSeconds(in ScheduledNote note, int sampleRate)
+        {
+            double dur = ((double)note.ShapeEndSample - (double)note.StartSample) / sampleRate;
+            return dur <= 0 ? 1.0 / sampleRate : dur;
+        }
+
+        private static double JoinedRelease(in ScheduledNote note, int sampleRate, long sample, double t, double shapeDur)
+        {
+            // Before the splice: the envelope the note was attacked with (those samples have played).
+            if (sample < note.JoinSample) return ReleaseEnvelope(t, shapeDur, MaxFade(note.Timbre));
+            double fade = Math.Min(MaxFade(note.Timbre), shapeDur * 0.5) * sampleRate;
+            if (fade <= 0) return 1.0;
+            // Sample differences are exact integers here; only the ratio is a double.
+            double rise = note.JoinLevel + (1.0 - note.JoinLevel) * (double)(sample - note.JoinSample) / fade;
+            double fall = note.EndSample > sample ? (double)(note.EndSample - sample) / fade : 0.0;
+            double level = rise < fall ? rise : fall;
+            if (level > 1.0) return 1.0;
+            return level < 0 ? 0 : level;
+        }
+
         public static double Wave(Timbre timbre, double freq, double t, double duration)
         {
             return Wave(timbre, freq, t, duration, duration);
@@ -82,20 +175,43 @@ namespace Mondocanto
             double b = breathPerMille / 1000.0;
             switch (timbre)
             {
-                case Timbre.Strings: return BowedStrings(freq, t, duration, b);
-                case Timbre.Horn: return BreathedHorn(freq, t, duration, b);
+                case Timbre.Strings: return BowedStrings(freq, t, duration, b, ReleaseEnvelope(t, duration, MaxFade(timbre)));
+                case Timbre.Horn: return BreathedHorn(freq, t, duration, b, ReleaseEnvelope(t, duration, MaxFade(timbre)));
                 default: return Wave(timbre, freq, t, duration, decay);
             }
         }
 
         public static double Wave(Timbre timbre, double freq, double t, double duration, double decay)
         {
+            return Shaped(timbre, freq, t, duration, decay, 0, ReleaseEnvelope(t, duration, MaxFade(timbre)));
+        }
+
+        /// <summary>One sample with the release multiplier given instead of derived from the duration.</summary>
+        private static double Shaped(Timbre timbre, double freq, double t, double duration, double decay, long breathPerMille, double release)
+        {
+            if (breathPerMille > 0)
+            {
+                double b = breathPerMille / 1000.0;
+                if (timbre == Timbre.Strings) return BowedStrings(freq, t, duration, b, release);
+                if (timbre == Timbre.Horn) return BreathedHorn(freq, t, duration, b, release);
+            }
             switch (timbre)
             {
-                case Timbre.Strings: return Strings(freq, t, duration);
-                case Timbre.Horn: return Horn(freq, t, duration);
-                case Timbre.Bell: return Bell(freq, t, duration);
-                default: return Piano(freq, t, duration, decay);
+                case Timbre.Strings: return Strings(freq, t, duration, release);
+                case Timbre.Horn: return Horn(freq, t, duration, release);
+                case Timbre.Bell: return Bell(freq, t, duration, release);
+                default: return Piano(freq, t, duration, decay, release);
+            }
+        }
+
+        /// <summary>The longest release fade of each timbre, in seconds; a short note fades over half its length.</summary>
+        private static double MaxFade(Timbre timbre)
+        {
+            switch (timbre)
+            {
+                case Timbre.Strings: return 0.1;
+                case Timbre.Horn: return 0.08;
+                default: return 0.015;
             }
         }
 
@@ -107,10 +223,9 @@ namespace Mondocanto
             return release < 0 ? 0 : release;
         }
 
-        private static double Piano(double freq, double t, double duration, double decay)
+        private static double Piano(double freq, double t, double duration, double decay, double release)
         {
             double attack = t < 0.004 ? t / 0.004 : 1.0;
-            double release = ReleaseEnvelope(t, duration, 0.015);
             // The body and partials decay over the pedaled ring, not the sounding span: a damper
             // fall stops the note without rewriting the decay that already happened.
             double body = Math.Exp(-3.0 * t / Math.Max(decay, 0.05));
@@ -126,10 +241,9 @@ namespace Mondocanto
             return attack * release * body * sum / weight;
         }
 
-        private static double Strings(double freq, double t, double duration)
+        private static double Strings(double freq, double t, double duration, double release)
         {
             double attack = t < 0.07 ? t / 0.07 : 1.0;
-            double release = ReleaseEnvelope(t, duration, 0.1);
             // Integrate instantaneous frequency f(t) = freq * (1 + 0.003 * sin(2*pi*5*t)) so vibrato depth stays constant over t.
             double basePhase = 2.0 * Math.PI * freq * t + (0.003 * freq / 5.0) * (1.0 - Math.Cos(2.0 * Math.PI * 5.0 * t));
             double sum = 0, weight = 0;
@@ -146,7 +260,7 @@ namespace Mondocanto
         /// eases to full by the end of the ordinary attack; the upper partials bloom in behind
         /// the fundamental; the tone starts straight and the vibrato grows in afterwards.
         /// </summary>
-        private static double BowedStrings(double freq, double t, double duration, double b)
+        private static double BowedStrings(double freq, double t, double duration, double b, double release)
         {
             double linear = t < 0.07 ? t / 0.07 : 1.0;
             double biteTime = HouseStyle.BowBiteMs / 1000.0;
@@ -162,7 +276,6 @@ namespace Mondocanto
             // Blend toward the bite as the breath grows; both reach full level at 70 ms.
             double k = b < 1.0 ? b : 1.0;
             double attack = (1.0 - k) * linear + k * bite;
-            double release = ReleaseEnvelope(t, duration, 0.1);
             double straight = b * HouseStyle.VibratoStraightMsAtExpression100 / 1000.0;
             double ramp = b * HouseStyle.VibratoRampMsAtExpression100 / 1000.0;
             double basePhase = 2.0 * Math.PI * freq * (t + 0.003 * VibratoIntegral(t, straight, ramp));
@@ -177,10 +290,9 @@ namespace Mondocanto
         }
 
         /// <summary>A breathed horn start: the upper partials bloom as the breath fills the tube.</summary>
-        private static double BreathedHorn(double freq, double t, double duration, double b)
+        private static double BreathedHorn(double freq, double t, double duration, double b, double release)
         {
             double attack = t < 0.035 ? t / 0.035 : 1.0;
-            double release = ReleaseEnvelope(t, duration, 0.08);
             double swell = t < duration * 0.25 ? 0.7 + 0.3 * (t / Math.Max(duration * 0.25, 0.0001)) : 1.0;
             double floor = HouseStyle.HornBloomFloorPerMille / 1000.0;
             double sum = 0, weight = 0;
@@ -224,10 +336,9 @@ namespace Mondocanto
             return inRamp + (Math.Cos(omega * rampEnd) - Math.Cos(omega * t)) / omega;
         }
 
-        private static double Horn(double freq, double t, double duration)
+        private static double Horn(double freq, double t, double duration, double release)
         {
             double attack = t < 0.035 ? t / 0.035 : 1.0;
-            double release = ReleaseEnvelope(t, duration, 0.08);
             double swell = t < duration * 0.25 ? 0.7 + 0.3 * (t / Math.Max(duration * 0.25, 0.0001)) : 1.0;
             double sum = 0, weight = 0;
             for (int h = 1; h <= HornAmp.Length; h++)
@@ -238,10 +349,9 @@ namespace Mondocanto
             return attack * release * swell * sum / weight;
         }
 
-        private static double Bell(double freq, double t, double duration)
+        private static double Bell(double freq, double t, double duration, double release)
         {
             double attack = t < 0.002 ? t / 0.002 : 1.0;
-            double release = ReleaseEnvelope(t, duration, 0.015);
             // Our bell preset: inharmonic partials, higher ones dying first. Not a copied FM patch.
             double sum = 0, weight = 0;
             for (int h = 0; h < BellRatio.Length; h++)

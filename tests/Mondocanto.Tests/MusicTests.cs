@@ -2844,7 +2844,9 @@ public class RobustnessTests
         {
             Assert.That(note.StartSample, Is.GreaterThanOrEqualTo(0));
             Assert.That(note.EndSample, Is.GreaterThan(note.StartSample));
-            Assert.That(note.DecayEndSample, Is.GreaterThanOrEqualTo(note.EndSample));
+            // A join can extend the sounding end past the decay curve the strike shaped.
+            long shaped = Synth.IsJoined(note) ? note.ShapeEndSample : note.EndSample;
+            Assert.That(note.DecayEndSample, Is.GreaterThanOrEqualTo(shaped));
         }
     }
 
@@ -2980,8 +2982,12 @@ public class RobustnessTests
         ScheduledNote held = Note(conductor, 3);
         ScheduledNote moved = Note(conductor, 1);
         Assert.That(moved.StartSample, Is.EqualTo(2000));
-        // The restrike of key 95 at the bar damps the left hand's 95; its ring keeps its length.
-        Assert.That(held.EndSample, Is.EqualTo(moved.StartSample));
+        // The restrike of key 95 at the bar damps the left hand's 95. The key was already fading
+        // into its level 0 damper at 2051, inside one 15 ms release of the bar, so that release
+        // finishes as it was going instead of stepping to silence; its ring keeps its length.
+        double fade = 0.015 * 10000;
+        Assert.That(held.EndSample, Is.EqualTo(2051));
+        Assert.That(held.EndSample - moved.StartSample, Is.LessThanOrEqualTo((long)fade));
         Assert.That(held.DecayEndSample, Is.GreaterThan(held.EndSample));
     }
 
@@ -2994,7 +3000,8 @@ public class RobustnessTests
         ScheduledNote[] page = conductor.Scheduled();
         conductor.Mix(new float[2000], 1, 1f);
         conductor.SetIntensity(1);
-        Assert.That(Note(conductor, 3).EndSample, Is.EqualTo(2000), "level 1 restrikes key 95 on the bar");
+        Assert.That(Note(conductor, 1).StartSample, Is.EqualTo(2000), "level 1 restrikes key 95 on the bar");
+        Assert.That(Note(conductor, 3).EndSample, Is.EqualTo(2051), "the held 95 finishes the release it is in");
         conductor.SetIntensity(0);
         // Back to level 0 before the bar sounded: the restrike at 2000 never played, so the held
         // 95 rings to the level 0 restrike at 2051 again, and every note is where level 0 had it.
@@ -3100,5 +3107,390 @@ public class RobustnessTests
         float[] whole = Render(6000);
         Assert.That(whole.Any(s => s != 0f), Is.True);
         Assert.That(Render(37), Is.EqualTo(whole));
+    }
+
+    private static Score PhraseTail() => new Score
+    {
+        // 60 bpm, 4 beats a bar, 1 kHz: the bar falls at sample 4000, where a phrase starts.
+        Id = "phrase-tail",
+        Divisions = 1,
+        BeatsPerBar = 4,
+        TempoBpm = 60,
+        LengthTicks = 8,
+        Voices = new[]
+        {
+            new Voice { Id = "top", Timbre = Timbre.Strings, Priority = 12, EnterAtLevel = 1 },
+            new Voice { Id = "under", Timbre = Timbre.Strings, Priority = 0 },
+        },
+        Notes = new[]
+        {
+            new ScoreNote { Voice = 1, Pitch = 60, Start = 0, Duration = 4, Velocity = 80, Articulation = Articulation.Legato },
+            new ScoreNote { Voice = 1, Pitch = 62, Start = 4, Duration = 4, Velocity = 80 },
+            new ScoreNote { Voice = 0, Pitch = 72, Start = 4, Duration = 4, Velocity = 80 },
+        },
+        Phrases = new[] { new PhraseMark { Start = 0, End = 4 }, new PhraseMark { Start = 4, End = 8 } },
+    };
+
+    private static PerformancePlan PhrasePlan(int level) =>
+        new PerformancePlan(1, level, 200, 1000) { Gestures = HouseGestures.Lead | HouseGestures.Breath | HouseGestures.Agogic };
+
+    [Test]
+    public void A_Lead_Change_On_A_Phrase_Start_Bar_Ends_The_Old_Tail()
+    {
+        var rotation = new Rotation();
+        rotation.Add(PhraseTail());
+        var conductor = new Conductor(rotation, PhrasePlan(1));
+        ScheduledNote old = Note(conductor, 0);
+        // At level 1 the top voice leads, so the under voice's phrase waits and its legato tail,
+        // lifted before the delayed onset, still sounds past the bar.
+        Assert.That(old.EndSample, Is.EqualTo(4132));
+        var issues = new List<string>();
+        RealizedNote wanted = Performer.Realize(PhraseTail(), PhrasePlan(0), issues).Notes.Single(n => n.Index == 0);
+        Assert.That(wanted.EndSample, Is.EqualTo(3820), "level 0 lifts before the bar");
+        conductor.Mix(new float[4000], 1, 1f);
+        conductor.SetIntensity(0);
+        // The tail stops at the bar and releases at the strings' own 100 ms slope from full level.
+        ScheduledNote tail = Note(conductor, 0);
+        Assert.That(tail.EndSample, Is.EqualTo(4100));
+        Assert.That(tail.JoinSample, Is.EqualTo(4000));
+        Assert.That(tail.JoinLevel, Is.EqualTo(1.0));
+        Assert.That(tail.ShapeEndSample, Is.EqualTo(4132));
+        Assert.That(tail.DecayEndSample, Is.EqualTo(old.DecayEndSample));
+        Assert.That(Note(conductor, 1).StartSample, Is.EqualTo(4000), "the new phrase speaks on the bar");
+        Assert.That(conductor.Issues(), Is.Empty);
+    }
+
+    [Test]
+    public void A_Cut_At_The_Bar_Continues_The_Release_It_Had()
+    {
+        var rotation = new Rotation();
+        rotation.Add(PhraseTail());
+        var conductor = new Conductor(rotation, PhrasePlan(1));
+        ScheduledNote old = Note(conductor, 0);
+        conductor.Mix(new float[4000], 1, 1f);
+        conductor.SetIntensity(0);
+        ScheduledNote tail = Note(conductor, 0);
+        // The note's own contribution at the bar sample is what its old envelope had there.
+        Assert.That(Synth.ReleaseAt(tail, 1000, 4000), Is.EqualTo(Synth.ReleaseAt(old, 1000, 4000)));
+        var before = new float[1];
+        var after = new float[1];
+        Synth.Add(old, 1000, 4000, 1, before, 0);
+        Synth.Add(tail, 1000, 4000, 1, after, 0);
+        Assert.That(after[0], Is.EqualTo(before[0]));
+        // Then it falls steadily to nothing by the new end, never faster than one fade.
+        double last = Synth.ReleaseAt(tail, 1000, 4000);
+        for (long s = 4001; s <= tail.EndSample; s++)
+        {
+            double level = Synth.ReleaseAt(tail, 1000, s);
+            Assert.That(level, Is.LessThanOrEqualTo(last));
+            Assert.That(last - level, Is.LessThanOrEqualTo(1.0 / 100 + 1e-12));
+            last = level;
+        }
+        Assert.That(last, Is.EqualTo(0.0));
+    }
+
+    private static Score RestrikeOnTheBar(bool heldLeaves) => new Score
+    {
+        // 450 bpm, 4 ticks a bar, 1 kHz: the bar falls at sample 133. At level 1 the entering
+        // voice's chord on tick 3 rolls its upper key 72 onto the bar and damps the held 72 there.
+        Id = "restrike-leaves",
+        Divisions = 4,
+        BeatsPerBar = 1,
+        TempoBpm = 450,
+        LengthTicks = 8,
+        Voices = new[]
+        {
+            new Voice { Id = "held", Timbre = Timbre.Piano, EnterAtLevel = heldLeaves ? 1 : 0 },
+            new Voice { Id = "chord", Timbre = Timbre.Piano, EnterAtLevel = 1 },
+        },
+        Notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 72, Start = 0, Duration = 7, Velocity = 80 },
+            new ScoreNote { Voice = 1, Pitch = 48, Start = 3, Duration = 1, Velocity = 80 },
+            new ScoreNote { Voice = 1, Pitch = 72, Start = 3, Duration = 1, Velocity = 80 },
+        },
+    };
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void A_Key_Undamped_At_The_Join_Rises_Back_With_Its_Strike_Decay(bool heldLeaves)
+    {
+        var rotation = new Rotation();
+        rotation.Add(RestrikeOnTheBar(heldLeaves));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 1, 100, 1000) { Gestures = HouseGestures.Roll });
+        ScheduledNote old = Note(conductor, 0);
+        Assert.That(old.EndSample, Is.EqualTo(133), "the rolled restrike damps the held key on the bar");
+        conductor.Mix(new float[133], 1, 1f);
+        conductor.SetIntensity(0);
+        ScheduledNote key = Note(conductor, 0);
+        // The restrike is dropped with its voice. The held key rings to its undamped end whether
+        // its own voice stays or leaves with the restrike.
+        Assert.That(conductor.Scheduled().Any(n => n.Index == 2), Is.False);
+        Assert.That(key.EndSample, Is.EqualTo(old.UndampedEndSample));
+        Assert.That(key.EndSample, Is.GreaterThan(133));
+        // Its damper had already faded it to nothing at the bar: it rises back from there over the
+        // 15 ms piano fade instead of jumping, and its strike's decay curve and shape stay.
+        Assert.That(key.JoinSample, Is.EqualTo(133));
+        Assert.That(key.JoinLevel, Is.EqualTo(0.0));
+        Assert.That(key.ShapeEndSample, Is.EqualTo(133));
+        Assert.That(key.DecayEndSample, Is.EqualTo(old.DecayEndSample));
+        Assert.That(Synth.ReleaseAt(key, 1000, 133), Is.EqualTo(0.0));
+        Assert.That(Synth.ReleaseAt(key, 1000, 140), Is.EqualTo(7.0 / 15).Within(1e-12));
+        Assert.That(Synth.ReleaseAt(key, 1000, 148), Is.EqualTo(1.0));
+        var one = new float[1];
+        Synth.Add(key, 1000, 133, 1, one, 0);
+        Assert.That(one[0], Is.EqualTo(0f));
+        // After the rise the key sounds exactly as its strike would have, with the old shape.
+        double dur = 133 / 1000.0;
+        double decay = (old.DecayEndSample - old.StartSample) / 1000.0;
+        var at = new float[1];
+        Synth.Add(key, 1000, 160, 1, at, 0);
+        double wave = 80 / 127.0 * HouseStyle.VoiceGain * Synth.Wave(Timbre.Piano, Synth.Frequency(72), 0.160, 10.0, Math.Max(decay, dur));
+        Assert.That(at[0], Is.EqualTo((float)wave));
+    }
+
+    [Test]
+    public void The_Page_Damps_Exactly_On_The_Bar()
+    {
+        // A restrike written on the bar by an entering voice: the page damps the held key there
+        // exactly; an expressive reading releases it over one piano fade.
+        Score Score() => new Score
+        {
+            Id = "page-damper",
+            Divisions = 4,
+            BeatsPerBar = 1,
+            TempoBpm = 450,
+            LengthTicks = 8,
+            Voices = new[]
+            {
+                new Voice { Id = "held", Timbre = Timbre.Piano },
+                new Voice { Id = "strike", Timbre = Timbre.Piano, EnterAtLevel = 1 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 72, Start = 0, Duration = 7, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 72, Start = 4, Duration = 2, Velocity = 80 },
+            },
+        };
+        long EndAfterJoin(int expression)
+        {
+            var rotation = new Rotation();
+            rotation.Add(Score());
+            var conductor = new Conductor(rotation, new PerformancePlan(1, 0, expression, 1000) { Gestures = HouseGestures.None });
+            conductor.Mix(new float[133], 1, 1f);
+            conductor.SetIntensity(1);
+            Assert.That(Note(conductor, 1).StartSample, Is.EqualTo(133));
+            return Note(conductor, 0).EndSample;
+        }
+        Assert.That(EndAfterJoin(0), Is.EqualTo(133));
+        Assert.That(EndAfterJoin(100), Is.EqualTo(148));
+    }
+
+    private static ScheduledNote Key(int index, long start, long end, long undamped) => new ScheduledNote
+    {
+        Index = index,
+        Voice = index,
+        Pitch = 60,
+        Velocity = 80,
+        Timbre = Timbre.Piano,
+        StartSample = start,
+        EndSample = end,
+        DecayEndSample = 2000,
+        UndampedEndSample = undamped,
+    };
+
+    [Test]
+    public void A_Later_Join_Reads_The_Release_Of_The_Splice_In_Progress()
+    {
+        // A key rising back from silence since sample 100 meets another bar at 105, a third of
+        // the way up its 15-sample fade, and the new reading ends it at 800.
+        ScheduledNote rising = Key(0, 0, 1000, 1000);
+        rising.ShapeEndSample = 100;
+        rising.JoinSample = 100;
+        rising.JoinLevel = 0;
+        RealizedNote again = new RealizedNote { Index = 0, Voice = 0, Pitch = 60, Velocity = 80, Timbre = Timbre.Piano, EndSample = 800, DecayEndSample = 2000, UndampedEndSample = 800 };
+        var made = new Realization { Notes = new[] { again }, BarSamples = new long[] { 0 }, LengthSamples = 800 };
+        ScheduledNote joined = Conductor.Join(new[] { rising }, made, 0, 105, 10, 1000, false).Single();
+        Assert.That(joined.JoinSample, Is.EqualTo(105));
+        Assert.That(joined.JoinLevel, Is.EqualTo(1.0 / 3).Within(1e-12));
+        Assert.That(joined.ShapeEndSample, Is.EqualTo(100), "the shape is still the strike's");
+        Assert.That(joined.EndSample, Is.EqualTo(800));
+        Assert.That(joined.UndampedEndSample, Is.EqualTo(800));
+        Assert.That(Synth.ReleaseAt(joined, 1000, 105), Is.EqualTo(Synth.ReleaseAt(rising, 1000, 105)));
+        // A reading that keeps the end keeps the splice: the rise does not restart.
+        again.EndSample = 1000;
+        again.UndampedEndSample = 1000;
+        made.Notes = new[] { again };
+        Assert.That(Conductor.Join(new[] { rising }, made, 0, 105, 10, 1000, false).Single(), Is.EqualTo(rising));
+    }
+
+    [Test]
+    public void A_Damper_That_Fired_Before_The_Bar_Finishes_Its_Fade()
+    {
+        // The restrike at 700 sounded and the held key fades out through 715. Both voices leave
+        // at the bar at 705: the key is already damped, so its fade finishes as it was.
+        ScheduledNote held = Key(0, 0, 715, 1000);
+        ScheduledNote strike = Key(1, 700, 900, 900);
+        var made = new Realization { Notes = Array.Empty<RealizedNote>(), BarSamples = new long[] { 0 }, LengthSamples = 0 };
+        List<ScheduledNote> kept = Conductor.Join(new[] { held, strike }, made, 0, 705, 10, 1000, false);
+        ScheduledNote key = kept.Single(n => n.Index == 0);
+        Assert.That(key.EndSample, Is.EqualTo(715));
+        Assert.That(Synth.IsJoined(key), Is.False, "the fade under way is not spliced");
+        Assert.That(key.UndampedEndSample, Is.EqualTo(705), "the key remembers its damper has fired");
+        Assert.That(kept.Single(n => n.Index == 1), Is.EqualTo(strike));
+    }
+
+    [Test]
+    public void A_Fired_Damper_Holds_At_A_Later_Join_After_Its_Restrike_Ends()
+    {
+        // The restrike at 30 fades the key out through 45 and itself ends at 31. A join at 35
+        // drops the finished restrike from the schedule; another at 40 must not lift the damper.
+        ScheduledNote held = Key(0, 0, 45, 100);
+        ScheduledNote strike = Key(1, 30, 31, 31);
+        var empty = new Realization { Notes = Array.Empty<RealizedNote>(), BarSamples = new long[] { 0 }, LengthSamples = 0 };
+        List<ScheduledNote> first = Conductor.Join(new[] { held, strike }, empty, 0, 35, 10, 1000, false);
+        Assert.That(first.Any(n => n.Index == 1), Is.False);
+        ScheduledNote key = Conductor.Join(first.ToArray(), empty, 0, 40, 10, 1000, false).Single();
+        Assert.That(key.EndSample, Is.EqualTo(45));
+        Assert.That(Synth.IsJoined(key), Is.False);
+    }
+
+    [Test]
+    public void A_Fired_Damper_Holds_When_The_Key_Voice_Stays()
+    {
+        // The restrike at 32 fades the key out through 47 and ends at 36. The join at 40 drops it;
+        // at 44 the key's own voice is still in the new reading, which would ring it to 100.
+        ScheduledNote held = Key(0, 0, 47, 100);
+        ScheduledNote strike = Key(1, 32, 36, 36);
+        var empty = new Realization { Notes = Array.Empty<RealizedNote>(), BarSamples = new long[] { 0 }, LengthSamples = 0 };
+        List<ScheduledNote> first = Conductor.Join(new[] { held, strike }, empty, 0, 40, 10, 1000, false);
+        RealizedNote stays = new RealizedNote { Index = 0, Voice = 0, Pitch = 60, Velocity = 80, Timbre = Timbre.Piano, EndSample = 100, DecayEndSample = 2000, UndampedEndSample = 100 };
+        var made = new Realization { Notes = new[] { stays }, BarSamples = new long[] { 0 }, LengthSamples = 100 };
+        ScheduledNote key = Conductor.Join(first.ToArray(), made, 0, 44, 10, 1000, false).Single();
+        Assert.That(key.EndSample, Is.EqualTo(47));
+        Assert.That(Synth.IsJoined(key), Is.False);
+    }
+
+    [Test]
+    public void A_Held_Key_The_New_Reading_Ended_Before_Its_Attack_Releases_At_The_Bar()
+    {
+        // Old reading [80, 130); the new reading has the key at [0, 50). The attack at 80 stays,
+        // and the key releases from full level at the bar at 100 over its 15-sample piano fade.
+        ScheduledNote held = Key(0, 80, 130, 130);
+        RealizedNote early = new RealizedNote { Index = 0, Voice = 0, Pitch = 60, Velocity = 80, Timbre = Timbre.Piano, StartSample = 0, EndSample = 50, DecayEndSample = 50, UndampedEndSample = 50 };
+        var made = new Realization { Notes = new[] { early }, BarSamples = new long[] { 0 }, LengthSamples = 50 };
+        ScheduledNote key = Conductor.Join(new[] { held }, made, 0, 100, 10, 1000, false).Single();
+        Assert.That(key.StartSample, Is.EqualTo(80));
+        Assert.That(key.EndSample, Is.EqualTo(115));
+        Assert.That(key.JoinLevel, Is.EqualTo(1.0));
+        Assert.That(key.ShapeEndSample, Is.EqualTo(130));
+    }
+
+    [Test]
+    public void A_Release_Tail_At_The_End_Of_64_Bit_Time_Saturates()
+    {
+        // A strings note ends at the last sample of 64-bit time; a join 700 samples before it.
+        ScheduledNote note = new ScheduledNote
+        {
+            Index = 0,
+            Pitch = 60,
+            Velocity = 80,
+            Timbre = Timbre.Strings,
+            StartSample = long.MaxValue - 1000000,
+            EndSample = long.MaxValue,
+            DecayEndSample = long.MaxValue,
+            UndampedEndSample = long.MaxValue,
+        };
+        long bar = long.MaxValue - 700;
+        RealizedNote cut = new RealizedNote { Index = 0, Pitch = 60, Velocity = 80, Timbre = Timbre.Strings, EndSample = bar, DecayEndSample = bar, UndampedEndSample = bar };
+        var made = new Realization { Notes = new[] { cut }, BarSamples = new long[] { 0 }, LengthSamples = bar };
+        ScheduledNote joined = Conductor.Join(new[] { note }, made, 0, bar, 10, 10000, false).Single();
+        Assert.That(joined.EndSample, Is.GreaterThan(bar).And.LessThanOrEqualTo(long.MaxValue));
+        // A reading that keeps the end needs no tail at all.
+        cut.EndSample = long.MaxValue;
+        cut.DecayEndSample = long.MaxValue;
+        cut.UndampedEndSample = long.MaxValue;
+        made.Notes = new[] { cut };
+        Assert.That(Conductor.Join(new[] { note }, made, 0, bar, 10, 10000, false).Single(), Is.EqualTo(note));
+        // Nor does one that extends a note already ending near the end of time.
+        note.EndSample = long.MaxValue - 100;
+        Assert.That(Conductor.Join(new[] { note }, made, 0, bar, 10, 10000, false).Single().EndSample, Is.EqualTo(long.MaxValue));
+    }
+
+    [Test]
+    public void A_Join_Inside_One_Mix_Call_Is_The_Same_In_Any_Chunks()
+    {
+        float[] Render(int chunk)
+        {
+            var rotation = new Rotation();
+            rotation.Add(PhraseTail());
+            var conductor = new Conductor(rotation, PhrasePlan(1));
+            var whole = new float[6000];
+            // The change is queued before the bar, so the mix that crosses the bar applies it.
+            conductor.Mix(new float[1000], 1, 1f);
+            conductor.SetIntensity(0);
+            int done = 0;
+            // chunk 0 cycles irregular sizes: 1, 997, 13, 1, ...
+            int step = chunk == 0 ? 1 : chunk;
+            while (done < whole.Length)
+            {
+                int n = Math.Min(step, whole.Length - done);
+                var part = new float[n];
+                conductor.Mix(part, 1, 1f);
+                Array.Copy(part, 0, whole, done, n);
+                done += n;
+                if (chunk == 0) step = step == 1 ? 997 : step == 997 ? 13 : 1;
+            }
+            return whole;
+        }
+        float[] single = Render(6000);
+        Assert.That(single.Any(s => s != 0f), Is.True);
+        Assert.That(Render(1), Is.EqualTo(single));
+        Assert.That(Render(0), Is.EqualTo(single));
+    }
+
+    [Test]
+    public void An_Extension_Mid_Fade_Rises_From_The_Level_It_Had()
+    {
+        // The key is 8 samples from its end at the bar, partway down its 15-sample fade, and the
+        // new reading lets it ring to 500.
+        ScheduledNote fading = Key(0, 0, 108, 108);
+        RealizedNote longer = new RealizedNote { Index = 0, Voice = 0, Pitch = 60, Velocity = 80, Timbre = Timbre.Piano, EndSample = 500, DecayEndSample = 2000, UndampedEndSample = 500 };
+        var made = new Realization { Notes = new[] { longer }, BarSamples = new long[] { 0 }, LengthSamples = 500 };
+        ScheduledNote key = Conductor.Join(new[] { fading }, made, 0, 100, 10, 1000, false).Single();
+        double was = Synth.ReleaseAt(fading, 1000, 100);
+        Assert.That(was, Is.GreaterThan(0.0).And.LessThan(1.0));
+        Assert.That(key.JoinLevel, Is.EqualTo(was));
+        Assert.That(Synth.ReleaseAt(key, 1000, 100), Is.EqualTo(was));
+        var a = new float[1];
+        var b = new float[1];
+        Synth.Add(fading, 1000, 100, 1, a, 0);
+        Synth.Add(key, 1000, 100, 1, b, 0);
+        Assert.That(b[0], Is.EqualTo(a[0]));
+        Assert.That(Synth.ReleaseAt(key, 1000, 115), Is.EqualTo(1.0));
+        Assert.That(key.EndSample, Is.EqualTo(500));
+    }
+
+    [Test]
+    public void Changing_Back_At_The_Same_Bar_Undoes_A_Splice()
+    {
+        var rotation = new Rotation();
+        rotation.Add(RestrikeOnTheBar(false));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 1, 100, 1000) { Gestures = HouseGestures.Roll });
+        ScheduledNote[] page = conductor.Scheduled();
+        conductor.Mix(new float[133], 1, 1f);
+        conductor.SetIntensity(0);
+        Assert.That(Synth.IsJoined(Note(conductor, 0)), Is.True);
+        conductor.SetIntensity(1);
+        Assert.That(conductor.Scheduled(), Is.EqualTo(page));
+        var back = new float[200];
+        conductor.Mix(back, 1, 1f);
+        var straight = new Rotation();
+        straight.Add(RestrikeOnTheBar(false));
+        var never = new Conductor(straight, new PerformancePlan(1, 1, 100, 1000) { Gestures = HouseGestures.Roll });
+        never.Mix(new float[133], 1, 1f);
+        var expected = new float[200];
+        never.Mix(expected, 1, 1f);
+        Assert.That(back, Is.EqualTo(expected));
     }
 }
