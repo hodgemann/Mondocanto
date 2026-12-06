@@ -65,6 +65,102 @@ public class PerformerTests
     }
 
     [Test]
+    public void Written_Tempo_Mark_Applies_At_Expression_Zero()
+    {
+        var score = Meter();
+        score.LengthTicks = 8;
+        score.TempoMarks = new[] { new TempoMark { Start = 0, End = 8, FromPerMille = 500, ToPerMille = 500 } };
+        Realization made = Play(score, Plan(0));
+        // 60 bpm, 4 divisions, rate 1000: one tick is 250 samples as written, 500 at half speed.
+        Assert.That(Starts(made, 64), Is.EqualTo(2000));
+    }
+
+    [Test]
+    public void A_Tempo_Ramp_Moves_Later_Attacks()
+    {
+        var score = Meter();
+        var notes = new List<ScoreNote>(score.Notes);
+        notes.Add(new ScoreNote { Voice = 0, Pitch = 72, Start = 8, Duration = 4, Velocity = 80 });
+        score.Notes = notes.ToArray();
+        Realization plain = Play(score, Plan(0));
+        score.TempoMarks = new[] { new TempoMark { Start = 4, End = 16, FromPerMille = 1000, ToPerMille = 500 } };
+        Realization slowed = Play(score, Plan(0));
+        Assert.That(Starts(slowed, 64), Is.EqualTo(Starts(plain, 64)));
+        Assert.That(Starts(slowed, 72), Is.GreaterThan(Starts(plain, 72)));
+    }
+
+    [Test]
+    public void A_Tempo_Ramp_Carries_The_Remainder()
+    {
+        var score = Meter();
+        var notes = new List<ScoreNote>(score.Notes);
+        notes.Add(new ScoreNote { Voice = 0, Pitch = 72, Start = 2, Duration = 4, Velocity = 80 });
+        score.Notes = notes.ToArray();
+        score.TempoMarks = new[] { new TempoMark { Start = 0, End = 2, FromPerMille = 300, ToPerMille = 1100 } };
+        Realization made = Play(score, Plan(0));
+        // Tick 0 at 300 per-mille, tick 1 at 700: numerators 200000000 and 85714285 against
+        // denominator 240000, so the attack at tick 2 is floor(285714285 / 240000) = 1190.
+        Assert.That(Starts(made, 72), Is.EqualTo(1190));
+    }
+
+    [Test]
+    public void Overlapping_Tempo_Marks_Use_The_Later_Start()
+    {
+        var score = Meter();
+        score.LengthTicks = 8;
+        score.TempoMarks = new[]
+        {
+            new TempoMark { Start = 0, End = 8, FromPerMille = 2000, ToPerMille = 2000 },
+            new TempoMark { Start = 2, End = 6, FromPerMille = 500, ToPerMille = 500 },
+        };
+        Realization made = Play(score, Plan(0));
+        // Ticks 0-1 at double speed (125 samples), ticks 2-3 at half speed (500).
+        Assert.That(Starts(made, 64), Is.EqualTo(2 * 125 + 2 * 500));
+    }
+
+    [Test]
+    public void Rubato_And_Written_Tempo_Multiply()
+    {
+        var score = Meter();
+        score.Phrases = new[] { new PhraseMark { Start = 0, End = 16 } };
+        score.TempoMarks = new[] { new TempoMark { Start = 0, End = 16, FromPerMille = 500, ToPerMille = 500 } };
+        Realization tempoOnly = Play(score, Plan(0));
+        Realization both = Play(score, Plan(100));
+        // The mid-phrase push rides on top of the written half-speed.
+        Assert.That(Starts(both, 64), Is.LessThan(Starts(tempoOnly, 64)));
+    }
+
+    [Test]
+    public void Bad_Tempo_Marks_Are_Diagnostics()
+    {
+        var issues = new List<string>();
+        var score = Meter();
+        score.TempoMarks = new[] { new TempoMark { Start = 0, End = 8, FromPerMille = 0, ToPerMille = 1000 } };
+        Realization made = Performer.Realize(score, Plan(0), issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("music.tempo"));
+        Assert.That(made.Notes, Is.Empty);
+
+        issues.Clear();
+        score = Meter();
+        score.TempoMarks = new[] { new TempoMark { Start = 4, End = 4, FromPerMille = 1000, ToPerMille = 1000 } };
+        made = Performer.Realize(score, Plan(0), issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("music.tempo"));
+        Assert.That(made.Notes, Is.Empty);
+    }
+
+    [Test]
+    public void Huge_Tempo_Overflow_Is_A_Diagnostic()
+    {
+        var score = Meter();
+        score.Phrases = new[] { new PhraseMark { Start = 0, End = 16 } };
+        score.TempoMarks = new[] { new TempoMark { Start = 0, End = 16, FromPerMille = 1, ToPerMille = 1 } };
+        var issues = new List<string>();
+        Realization made = Performer.Realize(score, Plan(int.MaxValue, rate: int.MaxValue), issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("music.tempo"));
+        Assert.That(made.Notes, Is.Empty);
+    }
+
+    [Test]
     public void Phrase_Dynamics_And_Accent_Scale_Velocity()
     {
         var score = Meter();
@@ -510,6 +606,25 @@ public class ConductorTests
         Assert.That(Has(conductor, 60), Is.True);
         Assert.That(Has(conductor, 62), Is.False);
         Assert.That(Has(conductor, 72), Is.False);
+    }
+
+    [Test]
+    public void Conductor_Clones_Tempo_Marks()
+    {
+        Score score = Piece("tempo");
+        score.LengthTicks = 8;
+        score.TempoMarks = new[] { new TempoMark { Start = 0, End = 8, FromPerMille = 500, ToPerMille = 500 } };
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1000));
+        conductor.Mix(new float[100], 1, 1f);
+        score.TempoMarks[0].FromPerMille = 2000;
+        score.TempoMarks[0].ToPerMille = 2000;
+        conductor.Skip();
+        // 60 bpm, 1 division, rate 1000: half speed is 2000 samples per tick. The clone must
+        // still hold the original mark when the piece is realized again.
+        ScheduledNote note = conductor.Scheduled()[0];
+        Assert.That(note.EndSample - note.StartSample, Is.EqualTo(2000));
     }
 
     [Test]

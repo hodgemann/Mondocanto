@@ -127,6 +127,17 @@ namespace Mondocanto
                     issues.Add("music.phrase: phrase " + i + " dynamics must be zero or positive");
                 if (phrase.End > end) end = phrase.End;
             }
+            TempoMark[] tempos = score.TempoMarks ?? Array.Empty<TempoMark>();
+            for (int i = 0; i < tempos.Length; i++)
+            {
+                TempoMark mark = tempos[i];
+                if (mark == null) { issues.Add("music.tempo: tempo mark " + i + " is missing"); continue; }
+                if (mark.Start < 0 || mark.End <= mark.Start)
+                    issues.Add("music.tempo: tempo mark " + i + " needs a positive span");
+                if (mark.FromPerMille <= 0 || mark.ToPerMille <= 0)
+                    issues.Add("music.tempo: tempo mark " + i + " per-mille must be positive");
+                if (mark.End > end) end = mark.End;
+            }
             if (score.LengthTicks > 0) nominal = score.LengthTicks;
             else if (end > 0) nominal = end;
             else if (score.Divisions > 0 && score.BeatsPerBar > 0) nominal = (long)score.Divisions * score.BeatsPerBar;
@@ -145,6 +156,7 @@ namespace Mondocanto
             Voice[] voices = score.Voices ?? Array.Empty<Voice>();
             ScoreNote[] notes = score.Notes ?? Array.Empty<ScoreNote>();
             PhraseMark[] phrases = score.Phrases ?? Array.Empty<PhraseMark>();
+            TempoMark[] tempos = score.TempoMarks ?? Array.Empty<TempoMark>();
             var work = new List<Work>();
             for (int i = 0; i < notes.Length; i++)
             {
@@ -247,7 +259,26 @@ namespace Mondocanto
                 {
                     tickSample[tick] = samples;
                     long stretch = StretchAt(phrases, gain, response, plan.Expression, tick);
-                    long numer = checked((long)plan.SampleRate * 60L * stretch);
+                    int tempo = TempoPerMilleAt(tempos, tick);
+                    long numer;
+                    if (tempo == 1000)
+                    {
+                        numer = checked((long)plan.SampleRate * 60L * stretch);
+                    }
+                    else
+                    {
+                        // Divide the wide product, never the per-mille stretch: dividing stretch
+                        // first would drop up to a thousandth of a tick every tick. What remains
+                        // is a truncation below 1 / (bpm * divisions * 1000) samples per tick,
+                        // deterministic and in the same direction every time.
+                        System.Numerics.BigInteger wide = (System.Numerics.BigInteger)plan.SampleRate * 60L * stretch * 1000L / tempo;
+                        if (wide > long.MaxValue)
+                        {
+                            issues.Add("music.tempo: the tempo map does not fit in 64-bit sample time");
+                            return new Realization();
+                        }
+                        numer = (long)wide;
+                    }
                     remainder = checked(remainder + numer);
                     samples = checked(samples + remainder / denom);
                     remainder %= denom;
@@ -354,6 +385,32 @@ namespace Mondocanto
                     winner = i;
             }
             return winner;
+        }
+
+        private static int FindWinningTempo(TempoMark[] tempos, long tick)
+        {
+            int winner = -1;
+            for (int i = 0; i < tempos.Length; i++)
+            {
+                TempoMark mark = tempos[i];
+                if (mark == null || tick < mark.Start || tick >= mark.End) continue;
+                if (winner < 0 || mark.Start > tempos[winner].Start ||
+                    (mark.Start == tempos[winner].Start && mark.End > tempos[winner].End))
+                    winner = i;
+            }
+            return winner;
+        }
+
+        private static int TempoPerMilleAt(TempoMark[] tempos, long tick)
+        {
+            int winner = FindWinningTempo(tempos, tick);
+            if (winner < 0) return 1000;
+            TempoMark mark = tempos[winner];
+            long span = mark.End - mark.Start;
+            if (span < 1) span = 1;
+            // Both ends are validated positive, so the ramp stays between them and fits an int.
+            long value = mark.FromPerMille + checked((mark.ToPerMille - (long)mark.FromPerMille) * (tick - mark.Start) / span);
+            return (int)value;
         }
 
         private static int DynamicAt(PhraseMark[] phrases, long tick)

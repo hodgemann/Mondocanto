@@ -110,6 +110,11 @@ namespace Mondocanto
                 {
                     new PhraseMark { Start = 0, End = 32, DynamicFromPerMille = 1100, DynamicToPerMille = 700 },
                 },
+                // A written ritardando from the F4 onward, so the final chord arrives late.
+                TempoMarks = new[]
+                {
+                    new TempoMark { Start = 8, End = 32, FromPerMille = 1000, ToPerMille = 700 },
+                },
             };
             score.Notes = new[]
             {

@@ -446,6 +446,20 @@ namespace Mondocanto
                         DynamicToPerMille = p.DynamicToPerMille,
                     };
             }
+            TempoMark[] sourceTempos = source.TempoMarks ?? Array.Empty<TempoMark>();
+            var tempos = new TempoMark[sourceTempos.Length];
+            for (int i = 0; i < sourceTempos.Length; i++)
+            {
+                TempoMark t = sourceTempos[i];
+                if (t != null)
+                    tempos[i] = new TempoMark
+                    {
+                        Start = t.Start,
+                        End = t.End,
+                        FromPerMille = t.FromPerMille,
+                        ToPerMille = t.ToPerMille,
+                    };
+            }
             return new Score
             {
                 Id = source.Id,
@@ -457,6 +471,7 @@ namespace Mondocanto
                 Voices = voices,
                 Notes = notes,
                 Phrases = phrases,
+                TempoMarks = tempos,
             };
         }
 

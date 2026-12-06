@@ -54,8 +54,22 @@ namespace Mondocanto
     }
 
     /// <summary>
+    /// A written tempo change, in parts per thousand of the written tempo. 1000 is as written,
+    /// 500 is half speed, 2000 is twice as fast. It ramps linearly from Start to End. It is part
+    /// of the page, so it applies at every expression, including 0. Overlapping marks follow the
+    /// phrase winner: the later start wins, and the longer span breaks a tie.
+    /// </summary>
+    public sealed class TempoMark
+    {
+        public long Start;
+        public long End;
+        public int FromPerMille = 1000;
+        public int ToPerMille = 1000;
+    }
+
+    /// <summary>
     /// A score in integer musical time. <see cref="Divisions"/> is ticks per quarter note.
-    /// <see cref="LengthTicks"/> is the written length; 0 means "through the last note or phrase".
+    /// <see cref="LengthTicks"/> is the written length; 0 means "through the last note, phrase or tempo mark".
     /// </summary>
     public sealed class Score
     {
@@ -68,5 +82,6 @@ namespace Mondocanto
         public Voice[] Voices = Array.Empty<Voice>();
         public ScoreNote[] Notes = Array.Empty<ScoreNote>();
         public PhraseMark[] Phrases = Array.Empty<PhraseMark>();
+        public TempoMark[] TempoMarks = Array.Empty<TempoMark>();
     }
 }
