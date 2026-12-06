@@ -39,9 +39,9 @@ namespace Mondocanto
                 Voices = new[]
                 {
                     new Voice { Id = "piano-bass", Timbre = Timbre.Piano, EnterAtLevel = 0 },
-                    new Voice { Id = "piano-melody", Timbre = Timbre.Piano, EnterAtLevel = 0 },
-                    new Voice { Id = "strings", Timbre = Timbre.Strings, EnterAtLevel = 1 },
-                    new Voice { Id = "horn", Timbre = Timbre.Horn, EnterAtLevel = 2 },
+                    new Voice { Id = "piano-melody", Timbre = Timbre.Piano, EnterAtLevel = 0, Priority = 2 },
+                    new Voice { Id = "strings", Timbre = Timbre.Strings, EnterAtLevel = 1, Priority = 1 },
+                    new Voice { Id = "horn", Timbre = Timbre.Horn, EnterAtLevel = 2, Priority = 1 },
                     new Voice { Id = "bell", Timbre = Timbre.Bell, EnterAtLevel = 3 },
                 },
                 Phrases = new[]

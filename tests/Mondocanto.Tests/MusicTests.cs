@@ -511,6 +511,125 @@ public class PerformerTests
     }
 
     [Test]
+    public void Melody_Lead_Delays_Lower_Priority()
+    {
+        var score = new Score
+        {
+            Id = "lead",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[]
+            {
+                new Voice { Id = "bass", Timbre = Timbre.Piano, Priority = 0 },
+                new Voice { Id = "mid", Timbre = Timbre.Strings, Priority = 1 },
+                new Voice { Id = "top", Timbre = Timbre.Piano, Priority = 2 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 38, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 50, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 2, Pitch = 62, Start = 0, Duration = 4, Velocity = 80 },
+            },
+        };
+        Realization made = Play(score, Plan(100, rate: 10000));
+        // 20 ms per rank at rate 10000 is 200 samples.
+        Assert.That(Note(made, 62).StartSample, Is.EqualTo(0));
+        Assert.That(Note(made, 50).StartSample, Is.EqualTo(200));
+        Assert.That(Note(made, 38).StartSample, Is.EqualTo(400));
+        Realization page = Play(score, Plan(0, rate: 10000));
+        Assert.That(Note(page, 62).StartSample, Is.EqualTo(0));
+        Assert.That(Note(page, 50).StartSample, Is.EqualTo(0));
+        Assert.That(Note(page, 38).StartSample, Is.EqualTo(0));
+    }
+
+    [Test]
+    public void The_Top_Tier_Rolls_Together()
+    {
+        var score = new Score
+        {
+            Id = "top-roll",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[]
+            {
+                new Voice { Id = "bass", Timbre = Timbre.Piano, Priority = 0 },
+                new Voice { Id = "top", Timbre = Timbre.Piano, Priority = 2 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 38, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 62, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 69, Start = 0, Duration = 4, Velocity = 80 },
+            },
+        };
+        Realization made = Play(score, Plan(100, rate: 10000));
+        // The top tier rolls across 40 ms = 400 samples at the written time; the bass waits two ranks.
+        Assert.That(Note(made, 62).StartSample, Is.EqualTo(0));
+        Assert.That(Note(made, 69).StartSample, Is.EqualTo(400));
+        Assert.That(Note(made, 38).StartSample, Is.EqualTo(400));
+    }
+
+    [Test]
+    public void A_Negative_Priority_Rank_Does_Not_Wrap()
+    {
+        var score = new Score
+        {
+            Id = "neg-rank",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[]
+            {
+                new Voice { Id = "low", Timbre = Timbre.Piano, Priority = int.MinValue },
+                new Voice { Id = "top", Timbre = Timbre.Piano, Priority = 0 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 38, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 62, Start = 0, Duration = 4, Velocity = 80 },
+            },
+        };
+        var issues = new List<string>();
+        Realization made = Performer.Realize(score, Plan(100, rate: 10000), issues);
+        Assert.That(issues, Is.Empty, string.Join("; ", issues));
+        // The gap is 2147483648 ranks, widened to long: the low note lands late, never early.
+        Assert.That(Note(made, 62).StartSample, Is.EqualTo(0));
+        Assert.That(Note(made, 38).StartSample, Is.EqualTo(200L * 2147483648L));
+    }
+
+    [Test]
+    public void Huge_Priority_Gap_Is_A_Diagnostic()
+    {
+        var score = new Score
+        {
+            Id = "huge-rank",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[]
+            {
+                new Voice { Id = "low", Timbre = Timbre.Piano, Priority = 0 },
+                new Voice { Id = "top", Timbre = Timbre.Piano, Priority = int.MaxValue },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 38, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 62, Start = 0, Duration = 4, Velocity = 80 },
+            },
+        };
+        var issues = new List<string>();
+        Realization made = Performer.Realize(score, Plan(int.MaxValue, rate: 48000), issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("melody lead does not fit"));
+        Assert.That(made.Notes, Is.Empty);
+    }
+
+    [Test]
     public void Phrase_Dynamics_And_Accent_Scale_Velocity()
     {
         var score = Meter();
@@ -1052,6 +1171,106 @@ public class ConductorTests
         float[] whole = Render(score, 4000, 4000);
         float[] chunked = Render(score, 4000, 100);
         Assert.That(chunked, Is.EqualTo(whole));
+    }
+
+    [Test]
+    public void Conductor_Clones_Priority()
+    {
+        var score = new Score
+        {
+            Id = "prio",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 4,
+            Voices = new[]
+            {
+                new Voice { Id = "low", Timbre = Timbre.Piano, Priority = 0 },
+                new Voice { Id = "high", Timbre = Timbre.Piano, Priority = 1 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 72, Start = 0, Duration = 1, Velocity = 80 },
+            },
+        };
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000));
+        conductor.Mix(new float[100], 1, 1f);
+        score.Voices[1].Priority = 0;
+        conductor.Skip();
+        long low = -1, high = -1;
+        foreach (ScheduledNote n in conductor.Scheduled())
+        {
+            if (n.Pitch == 60) low = n.StartSample;
+            if (n.Pitch == 72) high = n.StartSample;
+        }
+        // The clone keeps priority 1: high speaks at the origin (100), low waits 200 samples.
+        Assert.That(high, Is.EqualTo(100));
+        Assert.That(low, Is.EqualTo(300));
+    }
+
+    [Test]
+    public void A_Melody_Lead_Mixes_The_Same_In_Chunks()
+    {
+        var score = new Score
+        {
+            Id = "lead-chunk",
+            Divisions = 480,
+            BeatsPerBar = 4,
+            TempoBpm = 120,
+            LengthTicks = 960,
+            Voices = new[]
+            {
+                new Voice { Id = "bass", Timbre = Timbre.Piano, Priority = 0 },
+                new Voice { Id = "top", Timbre = Timbre.Piano, Priority = 2 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 38, Start = 0, Duration = 480, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 62, Start = 0, Duration = 480, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 69, Start = 480, Duration = 480, Velocity = 80 },
+            },
+        };
+        float[] whole = Render(score, 4000, 4000);
+        float[] chunked = Render(score, 4000, 100);
+        Assert.That(chunked, Is.EqualTo(whole));
+    }
+
+    [Test]
+    public void A_Led_Note_Is_Not_Duplicated_When_Intensity_Changes()
+    {
+        var score = new Score
+        {
+            Id = "led-roll",
+            Divisions = 1,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 8,
+            Voices = new[]
+            {
+                new Voice { Id = "low", Timbre = Timbre.Piano, Priority = 0, EnterAtLevel = 0 },
+                new Voice { Id = "top", Timbre = Timbre.Piano, Priority = 1, EnterAtLevel = 0 },
+                new Voice { Id = "bell", Timbre = Timbre.Bell, Priority = 0, EnterAtLevel = 1 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 3, Duration = 2, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 64, Start = 3, Duration = 2, Velocity = 80 },
+                new ScoreNote { Voice = 2, Pitch = 84, Start = 0, Duration = 1, Velocity = 80 },
+            },
+        };
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000));
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(1);
+        conductor.Mix(new float[40000], 1, 1f);
+        int count = 0;
+        foreach (ScheduledNote n in conductor.Scheduled())
+            if (n.Pitch == 64) count++;
+        Assert.That(count, Is.EqualTo(1));
     }
 
     [Test]

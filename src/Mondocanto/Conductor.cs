@@ -431,7 +431,7 @@ namespace Mondocanto
             {
                 Voice v = sourceVoices[i];
                 if (v != null)
-                    voices[i] = new Voice { Id = v.Id, Timbre = v.Timbre, EnterAtLevel = v.EnterAtLevel };
+                    voices[i] = new Voice { Id = v.Id, Timbre = v.Timbre, EnterAtLevel = v.EnterAtLevel, Priority = v.Priority };
             }
             ScoreNote[] sourceNotes = source.Notes ?? Array.Empty<ScoreNote>();
             var notes = new ScoreNote[sourceNotes.Length];

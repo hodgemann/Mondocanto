@@ -17,6 +17,13 @@ namespace Mondocanto
         public const int ChordRollMsAtExpression100 = 40;
 
         /// <summary>
+        /// Melody lead, in milliseconds per priority rank, when expression is 100. At a shared
+        /// onset the highest-priority voice speaks first; each lower rank waits this long per
+        /// step below the top. When every voice at the onset shares a priority it reads as a plain roll.
+        /// </summary>
+        public const int MelodyLeadMsAtExpression100 = 20;
+
+        /// <summary>
         /// Phrase tempo swing, in parts per thousand of the written tempo, when expression is 100
         /// and the phrase draw is 1000. Each phrase draws its own share of this budget.
         /// </summary>

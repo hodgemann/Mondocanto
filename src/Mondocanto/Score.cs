@@ -28,6 +28,8 @@ namespace Mondocanto
         public string? Id;
         public Timbre Timbre;
         public int EnterAtLevel;
+        /// <summary>Onset priority. At a shared attack the highest rank speaks first; 0 is the page.</summary>
+        public int Priority;
     }
 
     /// <summary>A written note. Pitch and velocity use the MIDI ranges. Time is in score ticks.</summary>

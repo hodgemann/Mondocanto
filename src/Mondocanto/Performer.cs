@@ -331,6 +331,8 @@ namespace Mondocanto
                 issues.Add("music.tempo: the chord roll does not fit in 64-bit sample time");
                 return new Realization();
             }
+            long leadPerRank = (long)((System.Numerics.BigInteger)plan.Expression * plan.SampleRate
+                * HouseStyle.MelodyLeadMsAtExpression100 / 100 / 1000 * response / 1000);
 
             work.Sort(delegate (Work a, Work b)
             {
@@ -349,11 +351,25 @@ namespace Mondocanto
             {
                 int groupEnd = group + 1;
                 while (groupEnd < work.Count && work[groupEnd].Start == work[group].Start) groupEnd++;
-                int count = groupEnd - group;
+                int topPriority = int.MinValue;
+                for (int i = group; i < groupEnd; i++)
+                {
+                    int p = voices[work[i].Voice].Priority;
+                    if (p > topPriority) topPriority = p;
+                }
                 for (int i = group; i < groupEnd; i++)
                 {
                     Work note = work[i];
-                    long delay = count <= 1 ? 0 : (long)((System.Numerics.BigInteger)roll * (i - group) / (count - 1));
+                    int priority = voices[note.Voice].Priority;
+                    // Each priority tier rolls upward among its own notes; the top tier speaks
+                    // at the written time and lower tiers wait leadPerRank per rank below it.
+                    int tierCount = 0, tierRank = 0;
+                    for (int j = group; j < groupEnd; j++)
+                    {
+                        if (voices[work[j].Voice].Priority != priority) continue;
+                        if (j < i) tierRank++;
+                        tierCount++;
+                    }
                     long startTick = note.Start;
                     long endTick = note.Start + note.Duration;
                     if (endTick > maxTick) endTick = maxTick;
@@ -368,6 +384,20 @@ namespace Mondocanto
                     long decayEndSample;
                     try
                     {
+                        long rollDelay = tierCount <= 1 ? 0 : (long)((System.Numerics.BigInteger)roll * tierRank / (tierCount - 1));
+                        long leadDelay = 0;
+                        if (priority < topPriority)
+                        {
+                            // Widen before subtracting: an int rank gap can wrap negative.
+                            System.Numerics.BigInteger wide = (System.Numerics.BigInteger)leadPerRank * ((long)topPriority - priority);
+                            if (wide > long.MaxValue)
+                            {
+                                issues.Add("music.tempo: the melody lead does not fit in 64-bit sample time");
+                                return new Realization();
+                            }
+                            leadDelay = (long)wide;
+                        }
+                        long delay = checked(leadDelay + rollDelay);
                         startSample = checked(tickSample[(int)startTick] + delay);
                         endSample = checked(tickSample[(int)endTick] + delay);
                         decayEndSample = endSample;
