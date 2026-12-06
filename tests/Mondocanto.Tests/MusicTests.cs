@@ -4229,6 +4229,39 @@ public class BarCueTests
         conductor.Mix(new float[1], 1, 1f);
         Assert.That(conductor.BarsBegun, Is.EqualTo(2), "the cue restored the failed reading; its bar did not begin");
     }
+
+    [Test]
+    public void An_Origin_Cut_Carry_Hands_The_Level_Before_The_First_Bar_Cue()
+    {
+        var rotation = new Rotation();
+        rotation.Add(OriginCut());
+        var broken = new Score { Id = "broken", Divisions = 0, BeatsPerBar = 1, TempoBpm = 60, Voices = Array.Empty<Voice>(), Notes = Array.Empty<ScoreNote>() };
+        rotation.Add(broken);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (1L, 2), (2L, 0) });
+        conductor.HoldAtPieceEnd = true;
+        conductor.Mix(new float[1], 1, 1f);
+        conductor.HoldAtPieceEnd = false;
+        conductor.Skip();
+        Assert.That(conductor.CurrentId, Is.EqualTo("broken"));
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(0), "the carry is the level before the first bar's cue");
+    }
+
+    [Test]
+    public void A_Host_Change_After_An_Ending_Line_Rollback_Is_Not_Undone()
+    {
+        var rotation = new Rotation();
+        rotation.Add(PedalTooLong(60, 5, new[] { new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 3, Velocity = 80 } }));
+        var next = OneBarPerSample(); next.Id = "next";
+        rotation.Add(next);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 0, 1), new[] { (2L, 3), (3L, 3) });
+        conductor.HoldAtPieceEnd = true;
+        conductor.Mix(new float[3], 1, 1f);
+        conductor.SetIntensity(0);
+        conductor.Mix(new float[1], 1, 1f);
+        conductor.SetIntensity(0);
+        conductor.Mix(new float[4], 1, 1f);
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(0), "the host's change is not undone by a replayed cue");
+    }
 }
 
 public class PageClockTests

@@ -450,7 +450,9 @@ namespace Mondocanto
                 _barsBegun++;
                 _nextBar = 1;
                 _lineSample = _bars[0];
-                _levelAtLine = _plan.IntensityLevel;
+                // The first bar's line is reached before its cues: a cut here hands on the level
+                // the piece was read at going in, not the level its first-bar cue chose.
+                _levelAtLine = levelBeforeCue;
             }
         }
 
@@ -528,7 +530,11 @@ namespace Mondocanto
                 {
                     _barsBegun--;
                     _nextBar--;
-                    while (_cueNext > 0 && _cues[_cueNext - 1].Bar > _barsBegun) _cueNext--;
+                    // Give the cues back only while held notes ring past the line, so the bar can
+                    // take them when a later reading lifts the cap. If the piece ends here, the
+                    // successor re-finds them (StartCurrent); replaying them would undo a host change.
+                    if (_cursor < _end)
+                        while (_cueNext > 0 && _cues[_cueNext - 1].Bar > _barsBegun) _cueNext--;
                     rolledBack = true;
                 }
                 if (_cursor >= _end)

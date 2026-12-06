@@ -1,4 +1,4 @@
-# Mondocanto 0.7.4
+# Mondocanto 0.7.5
 
 One performer for a written score.
 
