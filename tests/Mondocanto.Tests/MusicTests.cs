@@ -630,6 +630,90 @@ public class PerformerTests
     }
 
     [Test]
+    public void Roll_Width_Is_Shared_Across_A_Phrase_And_Varies_By_Seed()
+    {
+        var score = new Score
+        {
+            Id = "roll-phrase",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 16,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 16 } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 67, Start = 0, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 8, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 67, Start = 8, Duration = 4, Velocity = 80 },
+            },
+        };
+        Realization a = Play(score, Plan(100, rate: 10000, seed: 1));
+        Realization b = Play(score, Plan(100, rate: 10000, seed: 2));
+        long gapA0 = Gap(a, 0), gapA8 = Gap(a, 8), gapB0 = Gap(b, 0);
+        // Every chord in the phrase shares one width; a different seed draws a different width.
+        Assert.That(gapA0, Is.EqualTo(gapA8));
+        Assert.That(gapA0, Is.GreaterThan(0));
+        Assert.That(gapA0, Is.Not.EqualTo(gapB0));
+    }
+
+    [Test]
+    public void Roll_Draw_Order_Is_Keyed_By_Phrase_Not_Onset()
+    {
+        var score = new Score
+        {
+            Id = "two-phrase",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 60,
+            LengthTicks = 16,
+            Voices = new[] { new Voice { Id = "p", Timbre = Timbre.Piano } },
+            Phrases = new[]
+            {
+                new PhraseMark { Start = 0, End = 8 },
+                new PhraseMark { Start = 8, End = 16 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 60, Start = 8, Duration = 4, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 67, Start = 8, Duration = 4, Velocity = 80 },
+            },
+        };
+        Realization before = Play(score, Plan(100, rate: 10000, seed: 1));
+        long gapBefore = Gap(before, 8);
+        // Adding an earlier chord in phrase A must not shift phrase B's draw.
+        var notes = new List<ScoreNote>(score.Notes);
+        notes.Add(new ScoreNote { Voice = 0, Pitch = 60, Start = 0, Duration = 4, Velocity = 80 });
+        notes.Add(new ScoreNote { Voice = 0, Pitch = 67, Start = 0, Duration = 4, Velocity = 80 });
+        score.Notes = notes.ToArray();
+        Realization after = Play(score, Plan(100, rate: 10000, seed: 1));
+        Assert.That(Gap(after, 8), Is.EqualTo(gapBefore));
+    }
+
+    [Test]
+    public void Phraseless_Roll_Keeps_The_Base_Width()
+    {
+        var score = Meter();
+        Realization a = Play(score, Plan(100, rate: 10000, seed: 1));
+        Realization b = Play(score, Plan(100, rate: 10000, seed: 2));
+        Assert.That(Note(a, 67).StartSample - Note(a, 60).StartSample, Is.EqualTo(400));
+        Assert.That(Note(b, 67).StartSample - Note(b, 60).StartSample, Is.EqualTo(400));
+    }
+
+    private static long Gap(Realization made, long tick)
+    {
+        long low = 0, high = 0;
+        foreach (RealizedNote n in made.Notes)
+        {
+            if (n.Tick != tick) continue;
+            if (n.Pitch == 60) low = n.StartSample;
+            if (n.Pitch == 67) high = n.StartSample;
+        }
+        return high - low;
+    }
+
+    [Test]
     public void Phrase_Dynamics_And_Accent_Scale_Velocity()
     {
         var score = Meter();

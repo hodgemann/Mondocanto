@@ -270,6 +270,12 @@ namespace Mondocanto
             var rng = new MusicRng(plan.Seed, "rubato");
             for (int i = 0; i < phraseOrder.Length; i++)
                 gain[phraseOrder[i]] = HouseStyle.PhraseGainMin + rng.NextInt(HouseStyle.PhraseGainSpan);
+            // One roll share per phrase, drawn in phrase order so a voice entering at a new
+            // onset cannot insert or delete a draw. Every chord in the phrase shares the width.
+            int[] rollGain = new int[phrases.Length];
+            var rollRng = new MusicRng(plan.Seed, "roll");
+            for (int i = 0; i < phraseOrder.Length; i++)
+                rollGain[phraseOrder[i]] = HouseStyle.RollGainMin + rollRng.NextInt(HouseStyle.RollGainSpan);
 
             int ticks = (int)maxTick;
             long[] tickSample = new long[ticks + 1];
@@ -357,6 +363,15 @@ namespace Mondocanto
                     int p = voices[work[i].Voice].Priority;
                     if (p > topPriority) topPriority = p;
                 }
+                int rollWinner = FindWinningPhrase(phrases, work[group].Start);
+                int rollScale = rollWinner < 0 ? 1000 : rollGain[rollWinner];
+                System.Numerics.BigInteger wideRoll = (System.Numerics.BigInteger)roll * rollScale / 1000L;
+                if (wideRoll > long.MaxValue)
+                {
+                    issues.Add("music.tempo: the chord roll does not fit in 64-bit sample time");
+                    return new Realization();
+                }
+                long groupRoll = (long)wideRoll;
                 for (int i = group; i < groupEnd; i++)
                 {
                     Work note = work[i];
@@ -384,7 +399,7 @@ namespace Mondocanto
                     long decayEndSample;
                     try
                     {
-                        long rollDelay = tierCount <= 1 ? 0 : (long)((System.Numerics.BigInteger)roll * tierRank / (tierCount - 1));
+                        long rollDelay = tierCount <= 1 ? 0 : (long)((System.Numerics.BigInteger)groupRoll * tierRank / (tierCount - 1));
                         long leadDelay = 0;
                         if (priority < topPriority)
                         {

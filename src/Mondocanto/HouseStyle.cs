@@ -50,6 +50,12 @@ namespace Mondocanto
         /// <summary>How many distinct shares a phrase may draw above <see cref="PhraseGainMin"/>.</summary>
         public const int PhraseGainSpan = 700;
 
+        /// <summary>Lowest phrase share of the chord-roll budget, in parts per thousand.</summary>
+        public const int RollGainMin = 800;
+
+        /// <summary>How many distinct shares a phrase may draw above <see cref="RollGainMin"/>.</summary>
+        public const int RollGainSpan = 400;
+
         /// <summary>
         /// Per-voice mix gain before the bus volume. Several voices sum, then a tanh keeps the
         /// sample in range.
