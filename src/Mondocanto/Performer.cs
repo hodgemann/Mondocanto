@@ -26,7 +26,13 @@ namespace Mondocanto
         /// onset there speaks with a bow bite or breath bloom. Struck timbres do not breathe.
         /// </summary>
         Breath = 64,
-        All = Rubato | Roll | Lead | Voicing | Tenuto | Agogic | Breath,
+        /// <summary>
+        /// The pianist's hands: a chord one hand cannot reach rolls upward, a leap the hand
+        /// cannot travel in time arrives late (and the lateness carries), and the hand leaves its
+        /// keys early to make a leap. The pedal keeps a pedaled note ringing.
+        /// </summary>
+        Hands = 128,
+        All = Rubato | Roll | Lead | Voicing | Tenuto | Agogic | Breath | Hands,
     }
 
     /// <summary>How to read a score. Expression 0 is the page. Intensity chooses which voices enter.</summary>
@@ -105,7 +111,7 @@ namespace Mondocanto
             return made;
         }
 
-        private static bool Validate(Score? score, PerformancePlan? plan, IList<string> issues, out long nominal)
+        internal static bool Validate(Score? score, PerformancePlan? plan, IList<string> issues, out long nominal)
         {
             int before = issues.Count;
             nominal = 0;
@@ -126,6 +132,10 @@ namespace Mondocanto
                 if (voice == null) { issues.Add("music.voice: voice " + i + " is missing"); continue; }
                 if (voice.Id == null || string.IsNullOrWhiteSpace(voice.Id)) issues.Add("music.voice: voice " + i + " needs an id");
                 else if (!seen.Add(voice.Id)) issues.Add("music.voice: duplicate id '" + voice.Id + "'");
+                if (voice.Hand < PianoHand.Auto || voice.Hand > PianoHand.Right)
+                    issues.Add("music.voice: voice " + i + " hand must be Auto, Left or Right");
+                else if (voice.Hand != PianoHand.Auto && voice.Timbre != Timbre.Piano)
+                    issues.Add("music.voice: voice " + i + " names a hand but is not a piano voice");
             }
             ScoreNote[] notes = score.Notes ?? Array.Empty<ScoreNote>();
             long end = 0;
@@ -494,6 +504,26 @@ namespace Mondocanto
                 group = groupEnd;
             }
 
+            // The hands move attacks after the roll and lead, before the agogic tails measure
+            // their spans. The release before a leap waits until after the tails, so a legato
+            // or accent tail is cut too.
+            bool hands = plan.Expression > 0 && (plan.Gestures & HouseGestures.Hands) != 0;
+            long handAmount = (long)((System.Numerics.BigInteger)plan.Expression * response / 100);
+            HandPlan? handPlan = null;
+            bool[] pedaled = new bool[work.Count];
+            for (int i = 0; i < work.Count; i++) pedaled[i] = work[i].Pedaled;
+            int[] leapOf = Array.Empty<int>();
+            List<HandPerformer.Leap> leaps = new List<HandPerformer.Leap>();
+            if (hands && handAmount > 0)
+            {
+                handPlan = HandPlanner.Plan(score);
+                if (!HandPerformer.Shift(realized, pedaled, handPlan, plan.SampleRate, handAmount, out leapOf, out leaps))
+                {
+                    issues.Add("music.hand: the hand timing does not fit in 64-bit sample time");
+                    return new Realization();
+                }
+            }
+
             // Legato overlap and agogic accents live in sample time: a tick-space percentage
             // truncates to nothing on short notes. The finger or bow holds past the written
             // release, so the tail overlaps the next onset; a same-pitch restrike still damps
@@ -520,6 +550,8 @@ namespace Mondocanto
                     realized[i] = note;
                 }
             }
+
+            if (handPlan != null) HandPerformer.Release(realized, pedaled, handPlan, leapOf, leaps, handAmount);
 
             if (plan.Expression > 0 && (plan.Gestures & HouseGestures.Breath) != 0)
                 Breathe(realized, phrases, plan, response);
@@ -645,7 +677,7 @@ namespace Mondocanto
             return winner;
         }
 
-        private static int TempoPerMilleAt(TempoMark[] tempos, long tick)
+        internal static int TempoPerMilleAt(TempoMark[] tempos, long tick)
         {
             int winner = FindWinningTempo(tempos, tick);
             if (winner < 0) return 1000;

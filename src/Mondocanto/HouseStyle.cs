@@ -102,6 +102,30 @@ namespace Mondocanto
         public const int VibratoRampMsAtExpression100 = 150;
 
         /// <summary>
+        /// The widest chord one hand strikes together, in semitones from its lowest to its
+        /// highest key: a major ninth. This is the house pianist's hand; it does not scale with
+        /// expression. A wider chord in one hand is reported and, with the Hands gesture, rolled.
+        /// </summary>
+        public const int HandReachSemitones = 14;
+
+        /// <summary>How many keys one hand strikes at once.</summary>
+        public const int HandFingers = 5;
+
+        /// <summary>
+        /// Hand travel, in milliseconds per octave the hand must move past its reach. A move
+        /// whose old and new keys fit inside <see cref="HandReachSemitones"/> needs no travel: the
+        /// fingers cover it. This is physical time; it does not scale with expression.
+        /// </summary>
+        public const int LeapMsPerOctave = 60;
+
+        /// <summary>
+        /// How long one hand takes to roll a chord it cannot reach, in milliseconds, lowest key
+        /// to highest. With the Hands gesture the roll is this wide at expression 100, unless the
+        /// house chord roll is already wider.
+        /// </summary>
+        public const int ReachRollMs = 60;
+
+        /// <summary>
         /// Per-voice mix gain before the bus volume. Several voices sum, then a tanh keeps the
         /// sample in range.
         /// </summary>

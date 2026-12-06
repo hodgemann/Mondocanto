@@ -1,4 +1,4 @@
-# Mondocanto 0.4.0
+# Mondocanto 0.5.0
 
 One performer for a written score.
 
@@ -16,13 +16,15 @@ isolated out, every rank stays on the written attack.
 
 ## Hearing it
 
-Lantern Prelude and Lantern Cadence ship with Mondocanto.
+Lantern Prelude and Lantern Cadence ship with Mondocanto. Lantern Stride, a four-bar study for
+the pianist's hands, ships beside them but is not in the rotation: `--piece stride` plays it.
 
 ```bash
 dotnet run --project src/Mondocanto.Cli -- render --out lantern.wav
 dotnet run --project src/Mondocanto.Cli -- render --out lantern-calm.wav --level 0 --expression 0
 dotnet run --project src/Mondocanto.Cli -- render --out lantern-long.wav --seconds 60 --seed 7
 dotnet run --project src/Mondocanto.Cli -- render --out lantern-lead.wav --isolate lead --expression 200
+dotnet run --project src/Mondocanto.Cli -- render --out stride.wav --piece stride --level 0 --expression 100
 ```
 
 The default file is one pass of Lantern Prelude at level 3, every voice, and expression 40.
@@ -36,7 +38,9 @@ and ritards into the cadence, chords roll upward from low to high (40 ms before 
 own share), the melody speaks ahead of the accompaniment, piano chords are voiced top-bright
 and inner-soft, tenuto notes lean, and accents and legato hold a little past the written
 release. Strings and horn breathe between phrases: they lift before each new phrase and its
-first note speaks with a bow bite or a breath bloom. A higher expression scales the same reading further; there is no upper cap.
+first note speaks with a bow bite or a breath bloom. The pianist's hands roll a chord they
+cannot reach, arrive late after a leap they cannot make in time, and leave their keys early to
+make a leap. A higher expression scales the same reading further; there is no upper cap.
 
 Intensity chooses which voices play. Each voice names the level at which it enters. Higher
 intensity also plays closer to the page.
@@ -48,7 +52,7 @@ rolls its chords.
 ## Gestures
 
 The interpretive gestures are flags on `PerformancePlan.Gestures` (`HouseGestures`): Rubato,
-Roll, Lead, Voicing, Tenuto, Agogic and Breath. The default is All. Written marks — tempo, pedal,
+Roll, Lead, Voicing, Tenuto, Agogic, Breath and Hands. The default is All. Written marks — tempo, pedal,
 phrase dynamics, articulation — are the page and always apply.
 
 `--isolate` renders a subset for listening comparisons, comma-separated:
@@ -58,6 +62,7 @@ phrase dynamics, articulation — are the page and always apply.
 --isolate roll              # chord roll only
 --isolate voicing,tenuto,agogic
 --isolate breath            # strings and horn breath between phrases
+--isolate hands             # the pianist's hands: reach rolls, late leaps, early release
 --isolate none              # the page with no interpretive gesture
 ```
 
@@ -87,6 +92,49 @@ breathe, and notes outside every phrase mark do not either. At expression 100 an
 
 The lift and the bloom scale with expression and with the intensity response; the bite reaches
 its full shape at expression 100. Expression 0, or Breath isolated out, renders exactly the page.
+
+### Hands
+
+One pianist with two hands plays every piano voice of a score. `Voice.Hand` names the hand of a
+piano voice (`Left` or `Right`); `Auto`, the default, splits each onset by pitch: the left hand
+takes the low keys, the right hand the high ones. The split keeps each hand to five fingers and
+within its reach, then on time for its next leap, then travelling least, then each key in its
+register (left below middle C). Auto keys never cross each other; a fixed voice may cross. A key
+struck by two voices is one key; a key written in both hands goes to the hand with fewer keys. The plan reads the whole page, every voice at every level, so
+an intensity change never moves a key to the other hand. Only a piano voice may name a hand.
+
+The house pianist's hand is physical and does not scale with expression:
+
+- **Reach**: one hand strikes a chord at most 14 semitones wide (a major ninth), with five fingers.
+- **Travel**: a move whose old and new keys fit inside the reach is free — the fingers cover
+  it, so the prelude's C4 to A4 costs nothing. Past that the hand travels 60 ms per octave:
+  C4 to C7 is 22 semitones past reach and takes 110 ms.
+
+**What the page asks.** `Technique.Check(score, notices)` reports each chord a hand cannot reach,
+each onset with more keys than fingers, and each leap the hand cannot travel in the written
+time. Leaps are timed at the written tempo and tempo marks, never rubato, so the notices are the
+page: the same for every seed, expression, intensity and gesture set. They never stop a
+performance. The command line prints them to standard error as `notice:` lines and still writes
+the file. The shipped Lantern pieces raise none; Lantern Stride raises three.
+
+**How it is played.** Expression 0, or Hands isolated out, plays an impossible passage exactly as
+written. With the Hands gesture, at expression 100 and level 0:
+
+- **Reach roll.** A chord one hand cannot hold rolls over 60 ms in the order its keys already
+  sound: upward, unless the melody lead put the melody first. It replaces a narrower house chord
+  roll rather than adding to it, and it never moves a key earlier.
+- **Late arrival.** A hand strikes after its previous keys and after its travel, so its own
+  attacks never change order. A leap it cannot make in time lands late, and the lateness
+  carries: the next attack measures from where the hand really is, so an impossible run drifts
+  behind until the music gives the hand time.
+- **Early release.** Before a leap the hand leaves its keys the travel time before it lands, so a
+  stride bass detaches from its chord. A pedaled note keeps ringing: the pedal holds the sound.
+  The written release still decides pedal coverage, and a late pedaled note keeps the pedal lift;
+  a key the hand reaches only after the pedal lifts is not held and keeps its length.
+
+The roll, the travel and the release scale with expression and the intensity response, like
+the other gestures, from nothing at expression 0. A leap whose written time may fit within the
+rounding of a tempo mark is not reported.
 
 Skip and remove follow `Conductor.Skip` and `Conductor.Remove`. The conductor copies the
 list it is given.
@@ -137,7 +185,7 @@ dotnet test
 
 | Path | Contents |
 | --- | --- |
-| `src/Mondocanto` | score, performer, conductor, synthesizer, WAV writer, repertoire |
+| `src/Mondocanto` | score, performer, hands, conductor, synthesizer, WAV writer, repertoire |
 | `src/Mondocanto.Cli` | `mondocanto render` |
 | `tests/Mondocanto.Tests` | performer, conductor, synthesizer, and WAV tests |
 

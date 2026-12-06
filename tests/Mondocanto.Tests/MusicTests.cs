@@ -2177,3 +2177,414 @@ public class BreathTests
         Assert.That(peak, Is.GreaterThan(0.01f));
     }
 }
+
+public class HandTests
+{
+    // 60 bpm, four ticks per quarter: one tick is 250 ms, 2500 samples at 10 kHz.
+    private static Score Hands(PianoHand hand, params ScoreNote[] notes) => new Score
+    {
+        Id = "hands",
+        Divisions = 4,
+        BeatsPerBar = 4,
+        TempoBpm = 60,
+        Voices = new[] { new Voice { Id = "piano", Timbre = Timbre.Piano, Hand = hand } },
+        Notes = notes,
+    };
+
+    private static ScoreNote At(int pitch, long start, long duration, int voice = 0)
+        => new ScoreNote { Voice = voice, Pitch = pitch, Start = start, Duration = duration, Velocity = 80 };
+
+    private static PerformancePlan Plan(int expression, HouseGestures gestures, int level = 0, int rate = 10000)
+        => new PerformancePlan(1, level, expression, rate) { Gestures = gestures };
+
+    private static Realization Play(Score score, PerformancePlan plan)
+    {
+        var issues = new List<string>();
+        Realization made = Performer.Realize(score, plan, issues);
+        Assert.That(issues, Is.Empty, string.Join("; ", issues));
+        return made;
+    }
+
+    private static RealizedNote Written(Realization made, int index)
+    {
+        foreach (RealizedNote note in made.Notes)
+            if (note.Index == index) return note;
+        Assert.Fail("missing note " + index);
+        return default;
+    }
+
+    private static List<string> Check(Score score)
+    {
+        var notices = new List<string>();
+        Assert.That(Technique.Check(score, notices), Is.True);
+        return notices;
+    }
+
+    private static void AssertSame(Realization a, Realization b)
+    {
+        Assert.That(a.Notes.Length, Is.EqualTo(b.Notes.Length));
+        for (int i = 0; i < a.Notes.Length; i++)
+        {
+            Assert.That(a.Notes[i].StartSample, Is.EqualTo(b.Notes[i].StartSample), "start of " + i);
+            Assert.That(a.Notes[i].EndSample, Is.EqualTo(b.Notes[i].EndSample), "end of " + i);
+            Assert.That(a.Notes[i].DecayEndSample, Is.EqualTo(b.Notes[i].DecayEndSample), "decay of " + i);
+            Assert.That(a.Notes[i].Velocity, Is.EqualTo(b.Notes[i].Velocity), "velocity of " + i);
+        }
+        Assert.That(a.LengthSamples, Is.EqualTo(b.LengthSamples));
+    }
+
+    [Test]
+    public void Hands_Are_The_Page_At_Expression_Zero_And_When_Off()
+    {
+        Score stride = Repertoire.LanternStride();
+        AssertSame(Play(stride, Plan(0, HouseGestures.All)), Play(stride, Plan(100, HouseGestures.None)));
+        AssertSame(Play(stride, Plan(0, HouseGestures.Hands)), Play(stride, Plan(0, HouseGestures.None)));
+        // The study is written to need the hands: with them the left hand's first bass note
+        // leaves early for the leap to its chord.
+        Realization off = Play(stride, Plan(100, HouseGestures.All & ~HouseGestures.Hands));
+        Realization on = Play(stride, Plan(100, HouseGestures.All));
+        Assert.That(Written(on, 0).EndSample, Is.LessThan(Written(off, 0).EndSample));
+    }
+
+    [Test]
+    public void The_Shipped_Pieces_Ask_Nothing_Impossible_And_Do_Not_Move()
+    {
+        foreach (Score score in new[] { Repertoire.LanternPrelude(), Repertoire.LanternCadence() })
+        {
+            Assert.That(Check(score), Is.Empty, score.Id);
+            AssertSame(Play(score, Plan(100, HouseGestures.All, level: 3)),
+                Play(score, Plan(100, HouseGestures.All & ~HouseGestures.Hands, level: 3)));
+        }
+    }
+
+    [Test]
+    public void A_Chord_Out_Of_Reach_Rolls_Upward()
+    {
+        // C3 to E4 is 16 semitones: the hand rolls it over 60 ms at expression 100.
+        Score score = Hands(PianoHand.Left, At(48, 0, 4), At(55, 0, 4), At(64, 0, 4));
+        Realization full = Play(score, Plan(100, HouseGestures.Hands));
+        Assert.That(Written(full, 0).StartSample, Is.EqualTo(0));
+        Assert.That(Written(full, 1).StartSample, Is.EqualTo(300));
+        Assert.That(Written(full, 2).StartSample, Is.EqualTo(600));
+        // The finger keeps the written length.
+        Assert.That(Written(full, 2).EndSample, Is.EqualTo(10600));
+        Realization more = Play(score, Plan(200, HouseGestures.Hands));
+        Assert.That(Written(more, 2).StartSample, Is.EqualTo(1200));
+        Assert.That(Check(score).Single(), Does.Contain("left hand spans 16 semitones"));
+    }
+
+    [Test]
+    public void The_Reach_Roll_And_The_House_Roll_Do_Not_Add()
+    {
+        Score score = Hands(PianoHand.Left, At(48, 0, 4), At(64, 0, 4));
+        // The house roll spans at most 48 ms at expression 100: the hand's 60 ms is wider and
+        // replaces it rather than adding to it, at every expression.
+        foreach (int expression in new[] { 50, 100, 300 })
+        {
+            Realization both = Play(score, Plan(expression, HouseGestures.Roll | HouseGestures.Hands));
+            Realization roll = Play(score, Plan(expression, HouseGestures.Roll));
+            Assert.That(Written(roll, 1).StartSample, Is.GreaterThan(0).And.LessThan(6 * expression));
+            Assert.That(Written(both, 0).StartSample, Is.EqualTo(0));
+            Assert.That(Written(both, 1).StartSample, Is.EqualTo(6 * expression));
+        }
+    }
+
+    [Test]
+    public void A_Reach_Roll_Keeps_The_Melody_Lead()
+    {
+        var score = new Score
+        {
+            Id = "lead",
+            Divisions = 4,
+            TempoBpm = 60,
+            Voices = new[]
+            {
+                new Voice { Id = "bass", Timbre = Timbre.Piano, Hand = PianoHand.Left },
+                new Voice { Id = "tune", Timbre = Timbre.Piano, Hand = PianoHand.Left, Priority = 5 },
+            },
+            Notes = new[] { At(48, 0, 4, 0), At(64, 0, 4, 1) },
+        };
+        // The lead puts the high key 100 ms ahead; the hand rolls in that order, never reversed.
+        Realization made = Play(score, Plan(100, HouseGestures.Lead | HouseGestures.Hands));
+        Assert.That(Written(made, 1).StartSample, Is.EqualTo(0));
+        Assert.That(Written(made, 0).StartSample, Is.EqualTo(1000));
+    }
+
+    [Test]
+    public void A_Hand_Never_Reorders_Its_Own_Attacks()
+    {
+        Score score = Hands(PianoHand.Right, At(60, 0, 1), At(96, 1, 1), At(97, 3, 1));
+        score.TempoBpm = 300;
+        foreach (int expression in new[] { 25, 100, 200, 900 })
+        {
+            Realization made = Play(score, Plan(expression, HouseGestures.Hands));
+            Assert.That(Written(made, 1).StartSample, Is.GreaterThan(Written(made, 0).StartSample), "e" + expression);
+            Assert.That(Written(made, 2).StartSample, Is.GreaterThan(Written(made, 1).StartSample), "e" + expression);
+        }
+    }
+
+    [Test]
+    public void A_Reach_Roll_Never_Reorders_A_Unison()
+    {
+        var score = new Score
+        {
+            Id = "unison",
+            Divisions = 4,
+            TempoBpm = 60,
+            Voices = new[]
+            {
+                new Voice { Id = "a", Timbre = Timbre.Piano, Hand = PianoHand.Left, Priority = 2 },
+                new Voice { Id = "b", Timbre = Timbre.Piano, Hand = PianoHand.Left, Priority = 1 },
+                new Voice { Id = "c", Timbre = Timbre.Piano, Hand = PianoHand.Left },
+            },
+            Notes = new[] { At(64, 0, 4, 0), At(48, 0, 4, 1), At(64, 0, 4, 2) },
+        };
+        // The lead sounds them at 0, 200 and 400; the 60 ms roll keeps that order.
+        Realization made = Play(score, Plan(100, HouseGestures.Lead | HouseGestures.Hands));
+        Assert.That(Written(made, 0).StartSample, Is.EqualTo(0));
+        Assert.That(Written(made, 1).StartSample, Is.EqualTo(300));
+        Assert.That(Written(made, 2).StartSample, Is.EqualTo(600));
+    }
+
+    [Test]
+    public void The_Early_Release_Only_Grows_With_Expression()
+    {
+        // 300 bpm: C4 for one tick, then C7. The hand leaves C4 as soon as it is struck from
+        // expression 100 up, and never gives the note back at a larger expression.
+        Score score = Hands(PianoHand.Right, At(60, 0, 1), At(96, 1, 1));
+        score.TempoBpm = 300;
+        long previous = long.MaxValue;
+        foreach (int expression in new[] { 10, 50, 100, 150, 400 })
+        {
+            long end = Written(Play(score, Plan(expression, HouseGestures.Hands)), 0).EndSample;
+            Assert.That(end, Is.LessThanOrEqualTo(previous), "e" + expression);
+            previous = end;
+        }
+        Assert.That(previous, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void A_Key_Struck_After_The_Pedal_Lifts_Leaves_Early_Too()
+    {
+        // 600 bpm: the pedal lifts at 750, the C7 lands at 1101 and must leave for the C4 that
+        // follows, 110 ms before the hand lands there at 2202.
+        Score score = Hands(PianoHand.Right, At(60, 0, 1), At(96, 1, 1), At(60, 2, 1));
+        score.TempoBpm = 600;
+        score.Pedals = new[] { new PedalMark { Start = 0, End = 3 } };
+        Realization made = Play(score, Plan(100, HouseGestures.Hands));
+        Assert.That(Written(made, 1).StartSample, Is.EqualTo(1101));
+        Assert.That(Written(made, 2).StartSample, Is.EqualTo(2202));
+        Assert.That(Written(made, 1).EndSample, Is.EqualTo(1102));
+    }
+
+    [Test]
+    public void The_Early_Release_Grows_From_Nothing()
+    {
+        // 100 Hz: one tick is 25 samples. C2 is held to tick 8; C5 at tick 4 is a leap of 110 ms,
+        // 11 samples. The full cut ends C2 at 100 - 11 = 89; expression 1 cuts a hundredth of it.
+        Score score = Hands(PianoHand.Left, At(36, 0, 8), At(72, 4, 4));
+        Assert.That(Written(Play(score, Plan(100, HouseGestures.Hands, rate: 100)), 0).EndSample, Is.EqualTo(89));
+        Assert.That(Written(Play(score, Plan(1, HouseGestures.Hands, rate: 100)), 0).EndSample, Is.EqualTo(199));
+        Assert.That(Written(Play(score, Plan(0, HouseGestures.Hands, rate: 100)), 0).EndSample, Is.EqualTo(200));
+    }
+
+    [Test]
+    public void A_Leap_Arrives_Late_And_The_Lateness_Carries()
+    {
+        // 300 bpm: one tick is 50 ms, 500 samples. C4 to C7 is 22 semitones past reach: 110 ms.
+        Score score = Hands(PianoHand.Right, At(60, 0, 1), At(96, 1, 1), At(60, 2, 1), At(96, 3, 1));
+        score.TempoBpm = 300;
+        Realization full = Play(score, Plan(100, HouseGestures.Hands));
+        Assert.That(Written(full, 0).StartSample, Is.EqualTo(0));
+        Assert.That(Written(full, 1).StartSample, Is.EqualTo(1101));
+        Assert.That(Written(full, 2).StartSample, Is.EqualTo(2202));
+        Assert.That(Written(full, 3).StartSample, Is.EqualTo(3303));
+        // The hand leaves C4 the travel time before it lands on C7; one sample is the floor.
+        Assert.That(Written(full, 0).EndSample, Is.EqualTo(1));
+        Realization half = Play(score, Plan(50, HouseGestures.Hands));
+        // Half the expression travels half as long: 0 + 1 + 550.
+        Assert.That(Written(half, 1).StartSample, Is.EqualTo(551));
+        List<string> notices = Check(score);
+        Assert.That(notices.Count, Is.EqualTo(3));
+        Assert.That(notices[0], Does.Contain("right hand leaps 22 semitones past its reach in 50.0 ms; the move takes 110.0 ms"));
+    }
+
+    [Test]
+    public void The_Hand_Leaves_Early_For_A_Leap_But_The_Pedal_Holds_The_Sound()
+    {
+        // C2 to C5 is 22 semitones past reach: the hand leaves C2 110 ms before C5.
+        Score dry = Hands(PianoHand.Left, At(36, 0, 4), At(72, 4, 4));
+        Realization made = Play(dry, Plan(100, HouseGestures.Hands));
+        Assert.That(Written(made, 0).EndSample, Is.EqualTo(10000 - 1100));
+        Assert.That(Written(made, 1).StartSample, Is.EqualTo(10000));
+        Assert.That(Check(dry), Is.Empty);
+
+        Score wet = Hands(PianoHand.Left, At(36, 0, 4), At(72, 4, 4));
+        wet.Pedals = new[] { new PedalMark { Start = 0, End = 8 } };
+        Realization pedaled = Play(wet, Plan(100, HouseGestures.Hands));
+        Assert.That(Written(pedaled, 0).EndSample, Is.EqualTo(20000));
+    }
+
+    [Test]
+    public void A_Late_Pedaled_Note_Keeps_The_Pedal_Lift()
+    {
+        Score score = Hands(PianoHand.Right, At(60, 0, 1), At(96, 1, 1));
+        score.TempoBpm = 300;
+        score.Pedals = new[] { new PedalMark { Start = 0, End = 4 } };
+        Realization made = Play(score, Plan(100, HouseGestures.Hands));
+        Assert.That(Written(made, 1).StartSample, Is.EqualTo(1101));
+        Assert.That(Written(made, 1).EndSample, Is.EqualTo(2000));
+        // At 600 bpm the pedal lifts at sample 750, before the hand lands at 1101: a key struck
+        // after the lift is not held by it and keeps its length.
+        score.TempoBpm = 600;
+        score.Pedals = new[] { new PedalMark { Start = 0, End = 3 } };
+        made = Play(score, Plan(100, HouseGestures.Hands));
+        Assert.That(Written(made, 1).StartSample, Is.EqualTo(1101));
+        Assert.That(Written(made, 1).EndSample, Is.EqualTo(750 + 1101 - 250));
+    }
+
+    [Test]
+    public void A_Move_Within_Reach_Needs_No_Travel()
+    {
+        // The prelude's C4 to A4: nine semitones, the fingers cover it.
+        Score score = Hands(PianoHand.Right, At(60, 0, 4), At(69, 4, 4));
+        score.Notes[0].Articulation = Articulation.Legato;
+        AssertSame(Play(score, Plan(100, HouseGestures.All)),
+            Play(score, Plan(100, HouseGestures.All & ~HouseGestures.Hands)));
+    }
+
+    [Test]
+    public void A_Hand_Has_Five_Fingers()
+    {
+        Score score = Hands(PianoHand.Left, At(60, 0, 4), At(62, 0, 4), At(64, 0, 4), At(65, 0, 4), At(67, 0, 4), At(69, 0, 4));
+        Assert.That(Check(score).Single(), Does.Contain("left hand must strike 6 keys at once; a hand has 5 fingers"));
+        Realization made = Play(score, Plan(100, HouseGestures.Hands));
+        Assert.That(Written(made, 5).StartSample, Is.EqualTo(600));
+    }
+
+    [Test]
+    public void Leap_Notices_Use_The_Written_Tempo()
+    {
+        Score score = Hands(PianoHand.Right, At(60, 0, 1), At(96, 1, 1));
+        score.TempoBpm = 300;
+        Assert.That(Check(score).Count, Is.EqualTo(1));
+        // A written slowing to 40 % makes the tick 125 ms: the leap fits.
+        score.TempoMarks = new[] { new TempoMark { Start = 0, End = 8, FromPerMille = 400, ToPerMille = 400 } };
+        Assert.That(Check(score), Is.Empty);
+    }
+
+    [Test]
+    public void A_Leap_That_Takes_Exactly_The_Written_Time_Fits()
+    {
+        // 120 bpm, 100 divisions, seven times as fast: seven ticks are exactly 5 ms, and a leap
+        // one semitone past reach takes exactly 5 ms. Per-tick truncation must not flag it.
+        Score score = Hands(PianoHand.Right, At(60, 0, 7), At(75, 7, 7));
+        score.TempoBpm = 120;
+        score.Divisions = 100;
+        score.TempoMarks = new[] { new TempoMark { Start = 0, End = 14, FromPerMille = 7000, ToPerMille = 7000 } };
+        Assert.That(Check(score), Is.Empty);
+        score.Notes[1].Pitch = 76;
+        Assert.That(Check(score).Single(), Does.Contain("leaps 2 semitones"));
+        // At the written tempo every tick is exact, so a leap just short of its time is reported:
+        // 5,000,000 ticks at 31 bpm and 1,935,483,871 divisions fall just short of 5 ms.
+        Score exact = Hands(PianoHand.Right, At(60, 0, 1), At(75, 5000000, 1));
+        exact.TempoBpm = 31;
+        exact.Divisions = 1935483871;
+        Assert.That(Check(exact).Single(), Does.Contain("leaps 1 semitones"));
+    }
+
+    [Test]
+    public void A_Key_Written_In_Both_Hands_Is_Struck_Once()
+    {
+        var score = new Score
+        {
+            Id = "shared",
+            Divisions = 4,
+            TempoBpm = 60,
+            Voices = new[]
+            {
+                new Voice { Id = "left", Timbre = Timbre.Piano, Hand = PianoHand.Left },
+                new Voice { Id = "right", Timbre = Timbre.Piano, Hand = PianoHand.Right },
+            },
+            Notes = new[]
+            {
+                At(48, 0, 4, 0), At(50, 0, 4, 0), At(52, 0, 4, 0), At(53, 0, 4, 0), At(55, 0, 4, 0),
+                At(55, 0, 4, 1), At(60, 0, 4, 1), At(62, 0, 4, 1), At(64, 0, 4, 1), At(65, 0, 4, 1), At(67, 0, 4, 1),
+            },
+        };
+        // Both hands would hold G3; the left hand, with fewer keys, strikes it for both voices.
+        Assert.That(Check(score), Is.Empty);
+        Assert.That(HandPlanner.Plan(score).Hand[5], Is.EqualTo(0));
+    }
+
+    [Test]
+    public void Auto_Splits_Each_Onset_Between_The_Hands()
+    {
+        // Lantern Cadence: A2 D3 A3, then F4, then D2 D3 D4.
+        Score cadence = Repertoire.LanternCadence();
+        HandPlan plan = HandPlanner.Plan(cadence);
+        Assert.That(plan.Hand.Take(3), Is.All.EqualTo(0));
+        Assert.That(plan.Hand[3], Is.EqualTo(1));
+        Assert.That(plan.Hand[4], Is.EqualTo(0));
+        Assert.That(plan.Hand[5], Is.EqualTo(0));
+        Assert.That(plan.Hand[6], Is.EqualTo(1));
+        // A lone key goes to the hand that need not travel, even across middle C.
+        Score score = Hands(PianoHand.Auto, At(36, 0, 4), At(72, 0, 4), At(59, 4, 4));
+        Assert.That(HandPlanner.Plan(score).Hand, Is.EqualTo(new[] { 0, 1, 1 }));
+    }
+
+    [Test]
+    public void A_Fixed_Hand_Takes_Unisons_And_The_Rest_Split()
+    {
+        var score = new Score
+        {
+            Id = "mixed",
+            Divisions = 4,
+            TempoBpm = 60,
+            Voices = new[]
+            {
+                new Voice { Id = "melody", Timbre = Timbre.Piano, Hand = PianoHand.Right },
+                new Voice { Id = "inner", Timbre = Timbre.Piano },
+            },
+            Notes = new[] { At(72, 0, 4, 0), At(72, 0, 4, 1), At(40, 0, 4, 1), At(47, 0, 4, 1) },
+        };
+        Assert.That(HandPlanner.Plan(score).Hand, Is.EqualTo(new[] { 1, 1, 0, 0 }));
+        Assert.That(Check(score), Is.Empty);
+    }
+
+    [Test]
+    public void A_Hand_On_A_Non_Piano_Voice_Is_An_Issue_Everywhere()
+    {
+        Score score = Hands(PianoHand.Left, At(60, 0, 4));
+        score.Voices[0].Timbre = Timbre.Strings;
+        var issues = new List<string>();
+        Performer.Realize(score, Plan(0, HouseGestures.All), issues);
+        Assert.That(issues, Has.Some.Contains("names a hand but is not a piano voice"));
+        var notices = new List<string>();
+        Assert.That(Technique.Check(score, notices), Is.False);
+        Assert.That(notices, Is.Empty);
+        Assert.That(Technique.Check(null, notices), Is.False);
+        // The conductor's copy keeps the hand, so it reports the same problem.
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, Plan(0, HouseGestures.All));
+        Assert.That(conductor.Issues(), Has.Some.Contains("names a hand but is not a piano voice"));
+        score.Voices[0].Timbre = Timbre.Piano;
+        score.Voices[0].Hand = (PianoHand)7;
+        issues.Clear();
+        Performer.Realize(score, Plan(0, HouseGestures.All), issues);
+        Assert.That(issues, Has.Some.Contains("hand must be Auto, Left or Right"));
+    }
+
+    [Test]
+    public void Stride_Is_Deterministic_And_Reports_Its_Three_Impossibilities()
+    {
+        Score stride = Repertoire.LanternStride();
+        AssertSame(Play(stride, Plan(140, HouseGestures.All, level: 1)), Play(stride, Plan(140, HouseGestures.All, level: 1)));
+        List<string> notices = Check(stride);
+        Assert.That(notices.Count, Is.EqualTo(3));
+        Assert.That(notices[0], Does.Contain("bar 3, tick 87").And.Contain("right hand leaps 22 semitones"));
+        Assert.That(notices[1], Does.Contain("bar 4, tick 96").And.Contain("right hand spans 15"));
+        Assert.That(notices[2], Does.Contain("bar 4, tick 104").And.Contain("left hand spans 15"));
+    }
+}

@@ -4,12 +4,14 @@
 namespace Mondocanto
 {
     /// <summary>
-    /// Lantern Prelude and Lantern Cadence, the pieces that ship with Mondocanto.
+    /// Lantern Prelude and Lantern Cadence, the pieces that ship with Mondocanto, and Lantern
+    /// Stride, a study for the pianist's hands that is not in the rotation.
     /// </summary>
     public static class Repertoire
     {
         public const string PreludeId = "lantern-prelude";
         public const string CadenceId = "lantern-cadence";
+        public const string StrideId = "lantern-stride";
 
         public static Rotation Pieces()
         {
@@ -38,8 +40,8 @@ namespace Mondocanto
                 LengthTicks = 128,
                 Voices = new[]
                 {
-                    new Voice { Id = "piano-bass", Timbre = Timbre.Piano, EnterAtLevel = 0 },
-                    new Voice { Id = "piano-melody", Timbre = Timbre.Piano, EnterAtLevel = 0, Priority = 2 },
+                    new Voice { Id = "piano-bass", Timbre = Timbre.Piano, EnterAtLevel = 0, Hand = PianoHand.Left },
+                    new Voice { Id = "piano-melody", Timbre = Timbre.Piano, EnterAtLevel = 0, Priority = 2, Hand = PianoHand.Right },
                     new Voice { Id = "strings", Timbre = Timbre.Strings, EnterAtLevel = 1, Priority = 1 },
                     new Voice { Id = "horn", Timbre = Timbre.Horn, EnterAtLevel = 2, Priority = 1 },
                     new Voice { Id = "bell", Timbre = Timbre.Bell, EnterAtLevel = 3 },
@@ -139,6 +141,81 @@ namespace Mondocanto
                 N(0, 50, 16, 16, 80, Articulation.Tenuto),  // D3
                 N(0, 62, 16, 16, 90, Articulation.Tenuto),  // D4
             };
+            return score;
+        }
+
+        /// <summary>
+        /// Lantern Stride, a four-bar study for the hands in D minor. The left hand strides from
+        /// a low bass note to a chord two octaves up on every beat, so it leaves each key early
+        /// to make the leap. In bar 3 the right hand flourishes in widening leaps until the last
+        /// one, A4 to A7, cannot be travelled in a thirty-second note: the page reports it and
+        /// the hand arrives late. Both hands end on a chord wider than one hand reaches, rolled.
+        /// It is not in the rotation.
+        /// </summary>
+        public static Score LanternStride()
+        {
+            const int q = 8; // ticks per quarter: one tick is a thirty-second note
+            var score = new Score
+            {
+                Id = StrideId,
+                Title = "Lantern Stride",
+                Divisions = q,
+                BeatsPerBar = 4,
+                TempoBpm = 100,
+                LengthTicks = 128,
+                Voices = new[]
+                {
+                    new Voice { Id = "piano-left", Timbre = Timbre.Piano, EnterAtLevel = 0, Hand = PianoHand.Left },
+                    new Voice { Id = "piano-right", Timbre = Timbre.Piano, EnterAtLevel = 0, Priority = 2, Hand = PianoHand.Right },
+                },
+                Phrases = new[]
+                {
+                    new PhraseMark { Start = 0, End = 128, DynamicFromPerMille = 900, DynamicToPerMille = 1100 },
+                },
+                Pedals = new[]
+                {
+                    new PedalMark { Start = 96, End = 128 },
+                },
+            };
+            var notes = new System.Collections.Generic.List<ScoreNote>();
+            // Left hand: bass on beats 1 and 3, chord on beats 2 and 4.
+            int[] bass = { 38, 33, 31, 38, 33, 40 };                       // D2 A1 G1 D2 A1 E2
+            int[][] chords =
+            {
+                new[] { 53, 57, 62 },                                      // F3 A3 D4
+                new[] { 50, 55, 58 },                                      // D3 G3 Bb3
+                new[] { 49, 52, 55 },                                      // C#3 E3 G3
+            };
+            for (int bar = 0; bar < 3; bar++)
+            {
+                long at = bar * 4L * q;
+                notes.Add(N(0, bass[bar * 2], at, q, 76, Articulation.Tenuto));
+                foreach (int pitch in chords[bar]) notes.Add(N(0, pitch, at + q, q, 60, Articulation.Sustain));
+                notes.Add(N(0, bass[bar * 2 + 1], at + 2 * q, q, 72, Articulation.Tenuto));
+                foreach (int pitch in chords[bar]) notes.Add(N(0, pitch, at + 3 * q, q, 58, Articulation.Sustain));
+            }
+            notes.Add(N(0, 26, 96, q, 84, Articulation.Tenuto));           // D1
+            notes.Add(N(0, 38, 104, 24, 70, Articulation.Tenuto));         // D2 A2 F3: a tenth and more
+            notes.Add(N(0, 45, 104, 24, 64, Articulation.Tenuto));
+            notes.Add(N(0, 53, 104, 24, 66, Articulation.Tenuto));
+            // Right hand melody.
+            notes.Add(N(1, 69, 0, q, 84, Articulation.Legato));            // A4
+            notes.Add(N(1, 65, 8, q, 78, Articulation.Legato));            // F4
+            notes.Add(N(1, 74, 16, 2 * q, 88, Articulation.Tenuto));       // D5
+            notes.Add(N(1, 70, 32, q, 84, Articulation.Legato));           // Bb4
+            notes.Add(N(1, 67, 40, q, 78, Articulation.Legato));           // G4
+            notes.Add(N(1, 74, 48, q, 86, Articulation.Legato));           // D5
+            notes.Add(N(1, 70, 56, q, 80, Articulation.Legato));           // Bb4
+            notes.Add(N(1, 69, 64, q, 90, Articulation.Accent));           // A4
+            notes.Add(N(1, 73, 72, q, 82, Articulation.Legato));           // C#5
+            // The flourish: A4 alternating with A5, D6, A6 and A7 in thirty-seconds.
+            int[] flourish = { 69, 81, 69, 86, 69, 93, 69, 105 };
+            for (int i = 0; i < flourish.Length; i++)
+                notes.Add(N(1, flourish[i], 80 + i, i == flourish.Length - 1 ? 9 : 1, 80, Articulation.Sustain));
+            notes.Add(N(1, 74, 96, 32, 92, Articulation.Tenuto));          // D5 A5 F6: a tenth and more
+            notes.Add(N(1, 81, 96, 32, 80, Articulation.Tenuto));
+            notes.Add(N(1, 89, 96, 32, 86, Articulation.Tenuto));
+            score.Notes = notes.ToArray();
             return score;
         }
 

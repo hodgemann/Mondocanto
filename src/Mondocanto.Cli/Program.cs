@@ -11,7 +11,9 @@ namespace Mondocanto.Cli;
 /// <summary>
 /// <c>mondocanto render</c> writes one performance of the house repertoire to a WAV file.
 /// The default length is one pass of Lantern Prelude. A longer <c>--seconds</c> continues into
-/// Lantern Cadence and then loops. An existing file is left untouched.
+/// Lantern Cadence and then loops. <c>--piece stride</c> plays Lantern Stride instead. Notices
+/// about what the page asks of a player go to standard error; the file is still written. An
+/// existing file is left untouched.
 /// </summary>
 internal static class Program
 {
@@ -30,7 +32,7 @@ internal static class Program
 
     private static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|all|none]";
+        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|all|none]";
         if (args.Length == 0)
         {
             stderr.WriteLine(usage);
@@ -51,6 +53,7 @@ internal static class Program
         int rate = HouseStyle.DefaultSampleRate;
         long seconds = 0;
         HouseGestures gestures = HouseGestures.All;
+        string piece = "lantern";
         for (int i = 1; i < args.Length; i++)
         {
             string opt = args[i];
@@ -67,6 +70,14 @@ internal static class Program
             else if (opt == "--expression") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--expression'"); expression = number; }
             else if (opt == "--rate") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--rate'"); rate = number; }
             else if (opt == "--seconds") { if (!TakeLong(args, ref i, out span)) throw new ArgumentException("invalid integer value for '--seconds'"); seconds = span; }
+            else if (opt == "--piece")
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("missing piece name for --piece");
+                piece = args[++i].Trim().ToLowerInvariant();
+                if (piece != "lantern" && piece != "stride")
+                    throw new ArgumentException("unknown piece '" + piece + "'; choose lantern or stride");
+            }
             else if (opt == "--isolate")
             {
                 if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
@@ -81,7 +92,23 @@ internal static class Program
 
         var plan = new PerformancePlan(seed, level, expression, rate);
         plan.Gestures = gestures;
-        Score prelude = Repertoire.LanternPrelude();
+        var rotation = new Rotation();
+        if (piece == "stride")
+        {
+            rotation.Add(Repertoire.LanternStride());
+        }
+        else
+        {
+            rotation.Add(Repertoire.LanternPrelude());
+            rotation.Add(Repertoire.LanternCadence());
+        }
+        Score first = rotation.ToArray()[0];
+        foreach (Score score in rotation.ToArray())
+        {
+            var notices = new List<string>();
+            Technique.Check(score, notices);
+            foreach (string notice in notices) stderr.WriteLine("notice: " + score.Id + ": " + notice);
+        }
         long frames;
         if (seconds > 0)
         {
@@ -91,7 +118,7 @@ internal static class Program
         else
         {
             var issues = new List<string>();
-            Realization made = Performer.Realize(prelude, plan, issues);
+            Realization made = Performer.Realize(first, plan, issues);
             if (issues.Count > 0)
             {
                 foreach (string issue in issues) stderr.WriteLine(issue);
@@ -99,9 +126,6 @@ internal static class Program
             }
             frames = made.LengthSamples;
         }
-        var rotation = new Rotation();
-        rotation.Add(prelude);
-        rotation.Add(Repertoire.LanternCadence());
         var conductor = new Conductor(rotation, plan);
         string[] conductorIssues = conductor.Issues();
         if (conductorIssues.Length > 0)
@@ -130,6 +154,7 @@ internal static class Program
                 case "tenuto": result |= HouseGestures.Tenuto; break;
                 case "agogic": result |= HouseGestures.Agogic; break;
                 case "breath": result |= HouseGestures.Breath; break;
+                case "hands": result |= HouseGestures.Hands; break;
                 default: throw new ArgumentException("unknown gesture '" + part + "' in --isolate");
             }
         }

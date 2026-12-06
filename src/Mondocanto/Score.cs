@@ -22,6 +22,17 @@ namespace Mondocanto
         Accent = 4,
     }
 
+    /// <summary>
+    /// Which hand of the one pianist plays a piano voice. Auto lets the hand planner split each
+    /// onset by pitch: the left hand takes the low keys and the right hand the high ones.
+    /// </summary>
+    public enum PianoHand
+    {
+        Auto = 0,
+        Left = 1,
+        Right = 2,
+    }
+
     /// <summary>One voice. It stays silent until the performance intensity reaches <see cref="EnterAtLevel"/>.</summary>
     public sealed class Voice
     {
@@ -30,6 +41,11 @@ namespace Mondocanto
         public int EnterAtLevel;
         /// <summary>Onset priority. At a shared attack the highest rank speaks first; 0 is the page.</summary>
         public int Priority;
+        /// <summary>
+        /// The hand that plays a piano voice. Every piano voice of a score belongs to one pianist
+        /// with two hands. Only piano voices may name a hand.
+        /// </summary>
+        public PianoHand Hand;
     }
 
     /// <summary>A written note. Pitch and velocity use the MIDI ranges. Time is in score ticks.</summary>
