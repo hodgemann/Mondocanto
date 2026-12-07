@@ -1,4 +1,4 @@
-# Mondocanto 0.8.0
+# Mondocanto 0.9.0
 
 One performer for a written score.
 
@@ -91,6 +91,67 @@ where the conductor starts or re-reads it reports `conductor.time` and is not pl
 The same seed, score, expression, intensity, sample rate and gesture set produce the same
 samples. A different seed changes how deeply each phrase breathes and how widely each phrase
 rolls its chords.
+
+## Reading a score
+
+`--score file.mid` reads an external score through the score reader and plays it instead of
+the house repertoire:
+
+```bash
+dotnet run --project src/Mondocanto.Cli -- render --out ode.wav --score listening/ode-to-joy.mid
+dotnet run --project src/Mondocanto.Cli -- render --out ode-page.wav --score listening/ode-to-joy.mid --expression 0
+```
+
+`listening/ode-to-joy.mid` ships with Mondocanto: the melody of Beethoven's Ode to Joy
+(public domain), hand-written as a one-channel MIDI file. Every other option works on a
+loaded score: `--expression 0` plays the page, `--seconds` loops it, `--change` moves the
+intensity at its bar lines, and the technique notices print as for the house pieces.
+`--score` overrides `--piece`.
+
+The reader is a seam, not a MIDI corner. `IScoreReader` reads one format onto the same
+`Score`; the static `ScoreReader` facade chooses the reader by the file's magic bytes (and a
+`.mid`/`.midi` extension) and names the score after the file. `MidiScoreReader` is the first
+implementation; a MusicXML reader plugs in beside it. The MIDI byte parser is separate from
+the events-to-score mapping, and the mapping conventions every format shares live in
+`ScoreMapping`: the General MIDI program map onto the four house timbres, written tempo as
+per-mille spans, and sustain as pedal windows.
+
+What MIDI reads as:
+
+- **Time.** The header's ticks per quarter is `Divisions`. SMPTE division is reported, not
+  guessed. The written length is the last note's end.
+- **Voices.** Format 0 gives one voice per channel that carries notes; format 1 one voice per
+  track that carries notes, so a tempo-map track gets none. Format 2's independent patterns
+  are read on one shared timeline and reported. The first program change on the channel the
+  notes sound on names the timbre through the General MIDI map: struck and plucked decay
+  reads as piano (pianos, guitars, basses, pizzicato, harp), sustained ensemble tone as
+  strings (organ, bowed strings, pads), one wind or lead line as horn (brass, reeds, pipes,
+  synth leads), and struck colour as bell (mallets, percussion, effects). The percussion
+  channel reads as bells. Without a program change the voice is piano. Every voice enters at
+  level 0 with priority 0 and an automatic hand.
+- **Notes.** Each note-on pairs with the oldest unreleased note-on of the same channel and
+  pitch; a note-on with velocity 0 is a release. MIDI carries no notation, so every note is
+  Sustain as written — no articulation is invented. An unreleased note is held to the end of
+  its track and reported.
+- **Tempo and meter.** The first tempo event is the written tempo (120 without one); each
+  later change becomes a flat per-mille tempo mark holding to the next change or the sounding
+  end — the page, at every expression. The last span covers a pedal ring past the written
+  length, so a pedaled tail keeps the tempo it was held at. The first complete time
+  signature's numerator is the meter (4 without one).
+- **Pedal.** CC64 is channel state: it sustains every piano voice sounding on that channel,
+  wherever the controller is written — a separate controller track still pedals the staves
+  of its channel. A pedal still down at the end rings one tick past the written length, so
+  the last release is covered. Sustain on a non-piano voice is reported, not mapped.
+- **Phrases.** MIDI carries none, so a loaded score has no phrase marks: rubato and breath
+  have nothing to shape until a format that writes phrases arrives.
+
+Malformed or truncated input is reported as diagnostics (`midi:` lines on standard error),
+never thrown: a damaged track keeps the notes read before the damage, the other tracks are
+still read, and a header declaring more tracks than the file holds is reported. A playable
+file still renders; a score the performer refuses — SMPTE time, zero divisions — or a score
+with no notes to play exits non-zero and writes nothing. There is no reader-side cap on
+tracks, notes, tempo or length; the only bound is the engine's tick-array limit. An existing
+WAV file is still left untouched.
 
 ## Gestures
 
@@ -312,9 +373,9 @@ dotnet test
 
 | Path | Contents |
 | --- | --- |
-| `src/Mondocanto` | score, performer, hands, bowing, technique notices, conductor, synthesizer, WAV writer, repertoire |
+| `src/Mondocanto` | score, performer, hands, bowing, technique notices, conductor, synthesizer, WAV writer, repertoire, score readers (MIDI) |
 | `src/Mondocanto.Cli` | `mondocanto render` |
-| `tests/Mondocanto.Tests` | performer, conductor, synthesizer, hands, bowing, instrument and WAV tests |
+| `tests/Mondocanto.Tests` | performer, conductor, synthesizer, hands, bowing, instrument, WAV and MIDI reader tests |
 
 ## Licence
 

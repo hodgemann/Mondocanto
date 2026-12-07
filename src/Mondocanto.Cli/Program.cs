@@ -11,10 +11,13 @@ namespace Mondocanto.Cli;
 /// <summary>
 /// <c>mondocanto render</c> writes one performance of the house repertoire to a WAV file.
 /// The default length is one pass of Lantern Prelude. A longer <c>--seconds</c> continues into
-/// Lantern Cadence and then loops. <c>--piece stride</c> plays Lantern Stride instead. Notices
-/// about what the page asks of a player go to standard error; the file is still written. An
-/// existing file is left untouched. <c>--change BAR:LEVEL</c> (repeatable) changes the intensity on
-/// that bar, counted from 1 as played across pieces, so a bar-line join can be heard.
+/// Lantern Cadence and then loops. <c>--piece stride</c> plays Lantern Stride instead.
+/// <c>--score file.mid</c> reads an external score through the score reader and plays it instead
+/// of the repertoire; the reader's diagnostics go to standard error and a score the performer
+/// refuses is not rendered. Notices about what the page asks of a player go to standard error;
+/// the file is still written. An existing file is left untouched. <c>--change BAR:LEVEL</c>
+/// (repeatable) changes the intensity on that bar, counted from 1 as played across pieces, so a
+/// bar-line join can be heard.
 /// </summary>
 internal static class Program
 {
@@ -33,7 +36,7 @@ internal static class Program
 
     internal static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride|strings] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|bowing|all|none] [--change BAR:LEVEL ...]";
+        const string usage = "mondocanto render --out file.wav [--score file.mid] [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride|strings] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|bowing|all|none] [--change BAR:LEVEL ...]";
         if (args.Length == 0)
         {
             stderr.WriteLine(usage);
@@ -55,6 +58,7 @@ internal static class Program
         long seconds = 0;
         HouseGestures gestures = HouseGestures.All;
         string piece = "lantern";
+        string? scorePath = null;
         var cues = new List<(long Bar, int Level)>();
         for (int i = 1; i < args.Length; i++)
         {
@@ -72,6 +76,12 @@ internal static class Program
             else if (opt == "--expression") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--expression'"); expression = number; }
             else if (opt == "--rate") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--rate'"); rate = number; }
             else if (opt == "--seconds") { if (!TakeLong(args, ref i, out span)) throw new ArgumentException("invalid integer value for '--seconds'"); seconds = span; }
+            else if (opt == "--score")
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("missing score path for --score");
+                scorePath = args[++i];
+            }
             else if (opt == "--piece")
             {
                 if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
@@ -101,7 +111,19 @@ internal static class Program
         var plan = new PerformancePlan(seed, level, expression, rate);
         plan.Gestures = gestures;
         var rotation = new Rotation();
-        if (piece == "stride")
+        if (scorePath != null)
+        {
+            var readerIssues = new List<string>();
+            Score loaded = ScoreReader.Read(scorePath, readerIssues);
+            foreach (string issue in readerIssues) stderr.WriteLine(issue);
+            if (loaded.Notes.Length == 0)
+            {
+                stderr.WriteLine("score: " + scorePath + " has no notes to play");
+                return 1;
+            }
+            rotation.Add(loaded);
+        }
+        else if (piece == "stride")
         {
             rotation.Add(Repertoire.LanternStride());
         }
