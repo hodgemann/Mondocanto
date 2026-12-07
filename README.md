@@ -1,4 +1,4 @@
-# Mondocanto 0.12.0
+# Mondocanto 0.13.0
 
 One performer for a written score.
 
@@ -422,6 +422,35 @@ and unison are pure functions of each note's identity and age, and `rich` is par
 determinism key. The house sound stays byte-identical to the shipped references; rich renders to a
 new file and never re-baselines the house listening pieces. The four timbres and the score-reading
 seam are unchanged — rich is a rendering style over the same instruments, not new ones.
+
+## Repertoire
+
+Real public-domain scores ship in `listening/` and play through the same reader seam as any
+external score (`--score`). They are complete pieces and movements, not excerpts:
+
+- **Piano** — Bach WTC I Prelude No. 1 BWV 846; Beethoven Moonlight Sonata Op. 27 No. 2 (all three
+  movements); Debussy Clair de lune; Satie Gymnopédie No. 1; Joplin The Entertainer; Grieg In the
+  Hall of the Mountain King (piano arrangement).
+- **Strings / orchestra** — Mozart Eine kleine Nachtmusik KV 525 (all four movements); Bach Air
+  BWV 1068; Vivaldi Spring (all three movements); Pachelbel Canon (original scoring); Grieg Åse's
+  Death and Anitra's Dance; Tchaikovsky Violin Concerto Op. 35 (all three movements) and the Swan
+  Lake Neapolitan Dance; Dvořák Symphony No. 9 "From the New World" (all four movements).
+- **Holst** — The Planets: Jupiter, Venus and Mercury (the full OpenScore orchestral scores, CC0).
+
+```bash
+dotnet run --project src/Mondocanto.Cli -- render --out moonlight.wav --score listening/beethoven-moonlight-op27no2-mvt1.mid --expression 100
+dotnet run --project src/Mondocanto.Cli -- render --out new-world.wav --score listening/dvorak-symphony-no9-op95-mvt2.mid --expression 100 --sound rich
+dotnet run --project src/Mondocanto.Cli -- render --out jupiter.wav --score listening/holst-the-planets-jupiter.mxl --expression 100
+```
+
+Every option works on them: `--expression 0` plays the page, `--sound rich` the richer tone,
+`--seconds` loops, `--change` moves the intensity at their bar lines. The orchestral scores carry
+General MIDI programs, so they map onto the four house timbres (strings, winds/brass as horn,
+pitched percussion as bell, harp/piano as piano; unpitched percussion is skipped, as the reader
+documents); the technique notices print as for the house pieces.
+Sources, editions, typesetters and per-file licences are in [`listening/REPERTOIRE.md`](listening/REPERTOIRE.md).
+The compositions are public domain; the score files keep their own licences (a few are CC BY /
+CC BY-SA, credited there). The shipped Lantern references and the Ode-to-Joy page are unchanged.
 
 ## Install
 

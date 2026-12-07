@@ -1,0 +1,69 @@
+# Shipped repertoire — sources and licences
+
+The score files beside this document are real public-domain scores, imported through the
+score reader (`render --score <file>`). The **compositions** are public domain worldwide.
+Each **file** carries the licence of the edition/engraving it was taken from, listed below.
+The Mondocanto code stays Apache-2.0; these data files keep their own licences.
+
+- **Public Domain** — no obligations.
+- **[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)** — credit the typesetter (named below)
+  and include a link to the licence.
+- **CC BY-SA** — credit the typesetter, include a link to the licence, and keep the file share-alike:
+  if you modify and redistribute one of these files, the modified file must carry the same licence
+  **or a later version of it** (or a compatible licence as the licence terms allow). Versions here:
+  [2.5](https://creativecommons.org/licenses/by-sa/2.5/), [3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+  This applies to the score files only, not to the engine, your game, or performances of the
+  public-domain compositions.
+- **[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)** — public-domain dedication, no obligations.
+
+No recordings are used anywhere; every sound is synthesised from the notation.
+
+## Piano / solo
+
+| File | Work | Source | Licence | Typesetter |
+|---|---|---|---|---|
+| `bach-wtc1-prelude-bwv846.mid` | J. S. Bach — WTC I, Prelude No. 1 BWV 846 | [Mutopia 5](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=5) | Public Domain | Tobias Erbsland |
+| `beethoven-moonlight-op27no2-mvt1.mid` … `mvt3.mid` | Beethoven — Piano Sonata No. 14 "Moonlight" Op. 27 No. 2 (all three movements) | [Mutopia 276](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=276) | CC BY-SA 2.5 | Stewart Holmes |
+| `debussy-clair-de-lune.mid` | Debussy — Suite bergamasque, Clair de lune L75 | [Mutopia 1778](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1778) | Public Domain | Keith O'Hara |
+| `satie-gymnopedie-no1.mid` | Satie — Gymnopédie No. 1 | [Mutopia 37](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=37) | Public Domain | Evin Robertson |
+| `joplin-the-entertainer.mid` | Joplin — The Entertainer (1902) | [Mutopia 263](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=263) | Public Domain | Chris Sawer |
+| `grieg-in-the-hall-of-the-mountain-king.mid` | Grieg — Peer Gynt Suite I Op. 46 No. 4, In the Hall of the Mountain King (piano arrangement, The University Society 1918) | [Mutopia 1888](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1888) | Public Domain | Coyau |
+
+## Strings / orchestral
+
+| File | Work | Source | Licence | Typesetter |
+|---|---|---|---|---|
+| `mozart-eine-kleine-nachtmusik-kv525-mvt1.mid` … `mvt4.mid` | Mozart — Eine kleine Nachtmusik KV 525 (all four movements, string orchestra) | [Mutopia 2230](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=2230) | Public Domain | Mike Blackstock |
+| `bach-air-bwv1068.mid` | J. S. Bach — Orchestral Suite No. 3 BWV 1068, Air (Bach-Gesellschaft edition) | [Mutopia 242](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=242) | CC BY-SA 3.0 | jeff covey |
+| `vivaldi-spring-rv269-mvt1.mid` … `mvt3.mid` | Vivaldi — The Four Seasons, Spring RV 269 (all three movements) | [Mutopia 301](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=301) | CC BY-SA 3.0 | smailliw |
+| `pachelbel-canon-in-d.mid` | Pachelbel — Canon per 3 Violini e Basso (original scoring) | [Mutopia 2047](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=2047) | CC BY 4.0 | Michael Fischer v. Mollard |
+| `grieg-aases-death-op46no2.mid` | Grieg — Peer Gynt Suite I Op. 46 No. 2, Åse's Death (strings) | [Mutopia 247](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=247) | Public Domain | Deborah Lowrey |
+| `grieg-anitras-dance-op46no3.mid` | Grieg — Peer Gynt Suite I Op. 46 No. 3, Anitra's Dance (strings + triangle) | [Mutopia 281](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=281) | Public Domain | Deborah Lowrey |
+| `tchaikovsky-violin-concerto-op35-mvt1.mid` … `mvt3.mid` | Tchaikovsky — Violin Concerto in D Op. 35 (all three movements, orchestra) | [Mutopia 466](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=466) | Public Domain | Will Oram |
+| `tchaikovsky-napolitan-dance.mid` | Tchaikovsky — Swan Lake, Neapolitan Dance (arr. Laurence Sardain) | [Mutopia 896](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=896) | Public Domain | Laurence Sardain |
+| `dvorak-symphony-no9-op95-mvt1.mid` … `mvt4.mid` | Dvořák — Symphony No. 9 "From the New World" Op. 95 (all four movements, orchestra; Simrock 1894) | [Mutopia 1793](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1793) | CC BY-SA 3.0 | Keith O'Hara |
+
+**Modification note:** `tchaikovsky-napolitan-dance.mid` had General MIDI program changes added
+(B-flat trumpet, tambourin, piano) so the reader's GM→timbre map produces the intended colour; the
+source MIDI omitted them. The trumpet staff is internally named "flute" in the source but its printed
+instrument is "Trompette Si b" (B-flat trumpet), so it is given the trumpet program. Notes, tempo and
+dynamics are unchanged. The file is public domain.
+
+## Holst — The Planets
+
+| File | Work | Source | Licence |
+|---|---|---|---|
+| `holst-the-planets-jupiter.mxl` | Holst — The Planets Op. 32, IV. Jupiter, the Bringer of Jollity (full orchestral score, 64 parts) | OpenScore transcription, [MuseScore 5190607](https://musescore.com/user/16916841/scores/5190607), retrieved from the [PDMX](https://github.com/pnlong/PDMX) public-domain MusicXML dataset | CC0 1.0 |
+| `holst-the-planets-venus.mid` | Holst — The Planets Op. 32, II. Venus, the Bringer of Peace (full orchestral score) | OpenScore transcription, retrieved from the [PDMX](https://github.com/pnlong/PDMX) public-domain dataset (MIDI export) | CC0 1.0 |
+| `holst-the-planets-mercury.mid` | Holst — The Planets Op. 32, III. Mercury, the Winged Messenger (full orchestral score) | OpenScore transcription, retrieved from the [PDMX](https://github.com/pnlong/PDMX) public-domain dataset (MIDI export) | CC0 1.0 |
+
+The Planets is public domain (Holst died 1934; first published 1921). The OpenScore engraving is
+dedicated CC0. Jupiter is the MusicXML engraving (slurs and dynamics intact); Venus and Mercury are
+the MuseScore MIDI exports of the same OpenScore orchestration (programs, tempo and dynamics intact;
+MIDI carries no slurs, so phrase rubato/breath have nothing to shape on those two). As with any
+score, the reader skips unpitched percussion notes (a documented reading limit), so Jupiter's
+triangle/tambourine/cymbal/bass-drum hits are not sounded; its pitched percussion (timpani,
+glockenspiel, xylophone, tubular bells) plays as bell. The remaining movements (Mars, Saturn, Uranus,
+Neptune) are not yet shipped: their authentic OpenScore notation is gated behind MuseScore's login
+and is not present in the open PDMX mirror, and OMR of the CC0 PDF fails on the dense orchestral
+systems; see the project to-do for the sourcing status.
