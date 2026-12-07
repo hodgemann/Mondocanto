@@ -1080,3 +1080,455 @@ public class MusicXmlReviewTests
         Assert.That(score.Notes.Length, Is.EqualTo(1));
     }
 }
+
+/// <summary>
+/// The v0.11.0 reader-completeness bundle: transpose to concert pitch, non-integer voice labels,
+/// numbered hairpins, the per-note dynamics attribute and compound-meter bar lines. Each new
+/// behavior was reproduced as a failing test before its fix.
+/// </summary>
+public class MusicXmlCompletenessTests
+{
+    private static Score Read(string xml, List<string> issues) =>
+        new MusicXmlScoreReader().Read(new MemoryStream(MusicXmlText.Bytes(xml)), issues);
+
+    private static string OnePart(string measureContent, int program = -1, int channel = -1) =>
+        MusicXmlText.Score(MusicXmlText.ScorePart("P1", "Piano", program, channel),
+            MusicXmlText.Part("P1", MusicXmlText.Measure(measureContent)));
+
+    private static string TransposeAttrs(int divisions, string transpose) =>
+        "<attributes><divisions>" + divisions + "</divisions>" + transpose + "</attributes>";
+
+    private static string DynNote(string step, int octave, long duration, string dynamics, string extra = "") =>
+        "<note dynamics=\"" + dynamics + "\"><pitch><step>" + step + "</step><octave>" + octave + "</octave></pitch>"
+        + "<duration>" + duration + "</duration>" + extra + "</note>";
+
+    private static string NumWedge(string type, string number) =>
+        MusicXmlText.Direction("<direction-type><wedge type=\"" + type + "\" number=\"" + number + "\"/></direction-type>");
+
+    // ---- 1. Transpose to concert pitch ----
+
+    [Test]
+    public void Transpose_Chromatic_Reads_At_Concert_Pitch()
+    {
+        // B-flat clarinet: written C4 (60) sounds B-flat3 (58).
+        string xml = OnePart(TransposeAttrs(4, "<transpose><chromatic>-2</chromatic></transpose>")
+            + MusicXmlText.Note("C", 4, 4));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Notes[0].Pitch, Is.EqualTo(58));
+    }
+
+    [Test]
+    public void Transpose_Octave_Change_Shifts_Octaves()
+    {
+        string xml = OnePart(TransposeAttrs(4, "<transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>")
+            + MusicXmlText.Note("C", 4, 4));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Notes[0].Pitch, Is.EqualTo(48));
+    }
+
+    [Test]
+    public void Transpose_Combines_Chromatic_And_Octave()
+    {
+        string xml = OnePart(TransposeAttrs(4, "<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic><octave-change>-1</octave-change></transpose>")
+            + MusicXmlText.Note("C", 4, 4));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Notes[0].Pitch, Is.EqualTo(46), "60 - 2 - 12; diatonic is staff spelling, not semitones");
+    }
+
+    [Test]
+    public void Transpose_Diatonic_Alone_Does_Not_Shift_Midi()
+    {
+        string xml = OnePart(TransposeAttrs(4, "<transpose><diatonic>-1</diatonic><chromatic>0</chromatic></transpose>")
+            + MusicXmlText.Note("C", 4, 4));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Notes[0].Pitch, Is.EqualTo(60));
+    }
+
+    [Test]
+    public void Transpose_Carries_Forward_And_Changes_Mid_Part()
+    {
+        string xml = OnePart(TransposeAttrs(4, "<transpose><chromatic>-2</chromatic></transpose>")
+            + MusicXmlText.Note("C", 4, 4)
+            + TransposeAttrs(4, "<transpose><chromatic>2</chromatic></transpose>")
+            + MusicXmlText.Note("C", 4, 4));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Notes[0].Pitch, Is.EqualTo(58), "the first transposition holds");
+        Assert.That(score.Notes[1].Pitch, Is.EqualTo(62), "the new transposition replaces it");
+    }
+
+    [Test]
+    public void Transpose_Out_Of_Range_Is_Reported_And_Skipped()
+    {
+        string xml = OnePart(TransposeAttrs(4, "<transpose><chromatic>0</chromatic><octave-change>10</octave-change></transpose>")
+            + MusicXmlText.Note("C", 4, 4)
+            + MusicXmlText.Note("D", 4, 4));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(score.Notes, Is.Empty);
+        Assert.That(string.Join("\n", issues), Does.Contain("outside the MIDI range"));
+    }
+
+    [Test]
+    public void Transpose_Malformed_Is_Reported()
+    {
+        string xml = OnePart(TransposeAttrs(4, "<transpose><chromatic>abc</chromatic></transpose>")
+            + MusicXmlText.Note("C", 4, 4));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("transpose"));
+        Assert.That(score.Notes[0].Pitch, Is.EqualTo(60), "a malformed chromatic leaves the written pitch");
+    }
+
+    // ---- 2. Non-integer voice labels ----
+
+    [Test]
+    public void Non_Integer_Voice_Labels_Group_As_Distinct_Voices()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4)
+            + MusicXmlText.Note("C", 4, 4, "<voice>upper</voice>")
+            + MusicXmlText.Note("E", 4, 4, "<voice>lower</voice>"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Voices.Length, Is.EqualTo(2));
+        Assert.That(score.Voices.Select(v => v.Id), Is.EquivalentTo(new[] { "P1-vupper", "P1-vlower" }));
+        Assert.That(score.Notes[0].Voice, Is.Not.EqualTo(score.Notes[1].Voice));
+    }
+
+    [Test]
+    public void Numeric_Voice_Labels_Keep_Numeric_Order()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4)
+            + MusicXmlText.Note("C", 4, 4, "<voice>10</voice>")
+            + MusicXmlText.Note("E", 4, 4, "<voice>2</voice>")
+            + MusicXmlText.Note("G", 4, 4, "<voice>1</voice>"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Voices.Select(v => v.Id), Is.EqualTo(new[] { "P1-v1", "P1-v2", "P1-v10" }));
+    }
+
+    [Test]
+    public void A_Direction_Targets_A_Named_Voice_Only()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4)
+            + MusicXmlText.Note("C", 4, 8, "<voice>upper</voice>")
+            + "<backup><duration>8</duration></backup>"
+            + MusicXmlText.Direction("<direction-type><dynamics><p/></dynamics></direction-type><voice>lower</voice>")
+            + MusicXmlText.Note("G", 4, 8, "<voice>lower</voice>"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Phrases.Length, Is.EqualTo(1), "the p reaches only the lower voice, not both");
+        Assert.That(score.Phrases[0].DynamicFromPerMille, Is.EqualTo(600));
+    }
+
+    [Test]
+    public void A_Direction_Without_A_Voice_Reaches_Every_Voice()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4)
+            + MusicXmlText.Note("C", 4, 8, "<voice>upper</voice>")
+            + "<backup><duration>8</duration></backup>"
+            + MusicXmlText.Dynamics("p")
+            + MusicXmlText.Note("G", 4, 8, "<voice>lower</voice>"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Phrases.Length, Is.EqualTo(2), "an untargeted dynamic reaches both voices");
+    }
+
+    // ---- 3. Numbered hairpins ----
+
+    [Test]
+    public void Two_Numbered_Hairpins_Ramp_Independently()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4)
+            + MusicXmlText.Dynamics("p")
+            + NumWedge("crescendo", "1") + NumWedge("crescendo", "2")
+            + MusicXmlText.Note("C", 4, 4)
+            + NumWedge("stop", "1") + MusicXmlText.Dynamics("f")
+            + MusicXmlText.Note("D", 4, 4)
+            + NumWedge("stop", "2") + MusicXmlText.Dynamics("ff")
+            + MusicXmlText.Note("E", 4, 4));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty, "each numbered hairpin pairs with its own stop");
+        Assert.That(score.Phrases.Length, Is.EqualTo(3));
+        Assert.That(score.Phrases[0].Start, Is.EqualTo(0));
+        Assert.That(score.Phrases[0].End, Is.EqualTo(4));
+        Assert.That(score.Phrases[0].DynamicFromPerMille, Is.EqualTo(600));
+        Assert.That(score.Phrases[0].DynamicToPerMille, Is.EqualTo(1200));
+        Assert.That(score.Phrases[1].Start, Is.EqualTo(4));
+        Assert.That(score.Phrases[1].End, Is.EqualTo(8));
+        Assert.That(score.Phrases[1].DynamicFromPerMille, Is.EqualTo(1200));
+        Assert.That(score.Phrases[1].DynamicToPerMille, Is.EqualTo(1400), "ff is 1400 per mille");
+    }
+
+    [Test]
+    public void A_Numbered_Wedge_Stop_Without_A_Start_Is_Reported()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4)
+            + NumWedge("crescendo", "1")
+            + MusicXmlText.Note("C", 4, 4)
+            + NumWedge("stop", "2")
+            + MusicXmlText.Note("D", 4, 4));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("wedge stop without a start"));
+    }
+
+    [Test]
+    public void An_Unclosed_Numbered_Wedge_Is_Held_To_The_End()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4)
+            + MusicXmlText.Dynamics("p")
+            + NumWedge("crescendo", "1")
+            + MusicXmlText.Note("C", 4, 4)
+            + MusicXmlText.Note("D", 4, 4));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("never stopped"));
+        Assert.That(score.Phrases.Length, Is.GreaterThan(0));
+        Assert.That(score.Phrases[0].End, Is.EqualTo(8));
+    }
+
+    // ---- 4. Per-note dynamics attribute ----
+
+    [Test]
+    public void Note_Dynamics_Attribute_Is_A_Percentage_Of_Forte()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4) + DynNote("C", 4, 4, "100"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Notes[0].Velocity, Is.EqualTo(90), "100% of the forte reference 90");
+    }
+
+    [Test]
+    public void Note_Dynamics_Scales_The_Velocity()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4) + DynNote("C", 4, 4, "50") + DynNote("D", 4, 4, "200"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Notes[0].Velocity, Is.EqualTo(45), "50% of 90");
+        Assert.That(score.Notes[1].Velocity, Is.EqualTo(127), "200% of 90 is 180, clamped to 127");
+    }
+
+    [Test]
+    public void The_Velocity_Element_Wins_Over_The_Dynamics_Attribute()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4) + DynNote("C", 4, 4, "50", "<velocity>100</velocity>"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Notes[0].Velocity, Is.EqualTo(100));
+    }
+
+    [Test]
+    public void Note_Dynamics_Clamps_To_The_Midi_Range()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4) + DynNote("C", 4, 4, "0"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Notes[0].Velocity, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void Note_Dynamics_Malformed_Is_Reported()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(4) + DynNote("C", 4, 4, "loud"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(string.Join("\n", issues), Does.Contain("dynamics"));
+        Assert.That(score.Notes[0].Velocity, Is.EqualTo(80), "a malformed dynamics leaves the default");
+    }
+
+    // ---- 5. Compound-meter bar lines ----
+
+    [Test]
+    public void Six_Eight_Bars_At_Three_Quarters()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(2, 6, 8) + MusicXmlText.Note("C", 4, 6));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.BeatsPerBar, Is.EqualTo(3), "6/8 is three quarters per bar, not six");
+    }
+
+    [Test]
+    public void Twelve_Eight_Bars_At_Six_Quarters()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(2, 12, 8) + MusicXmlText.Note("C", 4, 12));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.BeatsPerBar, Is.EqualTo(6));
+    }
+
+    [Test]
+    public void Compound_Meter_Bar_Map_Lands_On_Three_Quarters()
+    {
+        // 6/8, two ticks per quarter, 120 bpm: a bar is three quarters = 6 ticks = 12000 samples at 8 kHz.
+        string xml = OnePart(MusicXmlText.Attrs(2, 6, 8) + MusicXmlText.SoundTempo(120)
+            + MusicXmlText.Note("C", 4, 6) + MusicXmlText.Note("D", 4, 6)
+            + MusicXmlText.Note("E", 4, 6) + MusicXmlText.Note("F", 4, 6));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Realization made = Performer.Realize(score, new PerformancePlan(1, 0, 0, 8000), issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(made.BarSamples.Length, Is.GreaterThan(2));
+        Assert.That(made.BarSamples[1] - made.BarSamples[0], Is.EqualTo(12000), "a 6/8 bar is three quarters");
+        Assert.That(made.BarSamples[2] - made.BarSamples[1], Is.EqualTo(12000));
+    }
+
+    [Test]
+    public void A_Fractional_Meter_Rounds_And_Reports()
+    {
+        string xml = OnePart(MusicXmlText.Attrs(2, 5, 8) + MusicXmlText.Note("C", 4, 5));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(score.BeatsPerBar, Is.EqualTo(3), "5/8 is 2.5 quarters, rounded to 3");
+        Assert.That(string.Join("\n", issues), Does.Contain("whole number of quarters"));
+    }
+
+    [Test]
+    public void Simple_Meters_Are_Unchanged()
+    {
+        foreach ((int beats, int type, int quarters) in new[] { (4, 4, 4), (3, 4, 3), (2, 2, 4), (6, 4, 6) })
+        {
+            string xml = OnePart(MusicXmlText.Attrs(2, beats, type) + MusicXmlText.Note("C", 4, 4));
+            var issues = new List<string>();
+            Score score = Read(xml, issues);
+            Assert.That(issues, Is.Empty);
+            Assert.That(score.BeatsPerBar, Is.EqualTo(quarters), beats + "/" + type);
+        }
+    }
+
+    [Test]
+    public void Midi_Compound_Meter_Bars_At_Three_Quarters()
+    {
+        byte[] track = MidiBytes.Concat(
+            MidiBytes.Tempo(0, 500000), MidiBytes.TimeSig(0, 6, 3),
+            MidiBytes.On(0, 0, 60, 90), MidiBytes.Off(480, 0, 60), MidiBytes.End());
+        var issues = new List<string>();
+        Score score = new MidiScoreReader().Read(new MemoryStream(MidiBytes.File(0, 480, track)), issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.BeatsPerBar, Is.EqualTo(3), "MIDI 6/8 bars at three quarters, like MusicXML");
+    }
+
+    // ---- End to end ----
+
+    [Test]
+    public void A_Complete_Score_Realizes_End_To_End()
+    {
+        // 6/8, a transposing clarinet part split into named voices, a numbered hairpin and per-note dynamics.
+        string attrs = "<attributes><divisions>2</divisions><time><beats>6</beats><beat-type>8</beat-type></time>"
+            + "<transpose><chromatic>-2</chromatic></transpose></attributes>";
+        string xml = MusicXmlText.Score(MusicXmlText.ScorePart("P1", "Clarinet", 72, 1),
+            MusicXmlText.Part("P1", MusicXmlText.Measure(attrs
+                + MusicXmlText.SoundTempo(120)
+                + DynNote("C", 4, 6, "100", "<voice>upper</voice>")
+                + "<backup><duration>6</duration></backup>"
+                + NumWedge("crescendo", "1")
+                + MusicXmlText.Note("G", 4, 6, "<voice>lower</voice>")
+                + NumWedge("stop", "1"))));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.BeatsPerBar, Is.EqualTo(3));
+        Assert.That(score.Voices.Length, Is.EqualTo(2));
+        Realization made = Performer.Realize(score, new PerformancePlan(1, 0, 0, 8000), issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(made.Notes.Select(n => n.Pitch), Is.EqualTo(new[] { 58, 65 }), "written C4/G4 sound a whole step lower");
+        Assert.That(made.BarSamples[1] - made.BarSamples[0], Is.EqualTo(12000));
+    }
+}
+
+/// <summary>Regressions for the findings of the v0.11.0 Codex review, each reproduced before its fix.</summary>
+public class MusicXmlBundleReviewTests
+{
+    private static Score Read(string xml, List<string> issues) =>
+        new MusicXmlScoreReader().Read(new MemoryStream(MusicXmlText.Bytes(xml)), issues);
+
+    [Test]
+    public void A_Divisions_Change_Keeps_The_Next_Downbeat_On_The_Bar_Line()
+    {
+        // Measure 1 is 4/4 at divisions 2 (target 4): a short last voice leaves the cursor at 4
+        // ticks, but the next downbeat is a whole bar away at 16, not at the local-division width 8.
+        string xml = MusicXmlText.Score(MusicXmlText.ScorePart("P1", "Piano"),
+            MusicXmlText.Part("P1",
+                "<measure number=\"1\">" + MusicXmlText.Attrs(2, 4, 4)
+                    + MusicXmlText.Note("C", 4, 4, "<voice>1</voice>")
+                    + "<backup><duration>4</duration></backup>"
+                    + MusicXmlText.Note("D", 4, 2, "<voice>2</voice>") + "</measure>"
+                + "<measure number=\"2\"><attributes><divisions>4</divisions></attributes>"
+                    + MusicXmlText.Note("E", 4, 4) + "</measure>"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Divisions, Is.EqualTo(4));
+        Assert.That(score.Notes.First(n => n.Pitch == 64).Start, Is.EqualTo(16), "a whole 4/4 bar in normalized ticks");
+    }
+
+    [Test]
+    public void A_Concert_Pitch_Tie_Survives_A_Divisions_Change()
+    {
+        // 6/8 at divisions 2, transpose -2: written C4 sounds 58 and ties into the next measure,
+        // which moves to divisions 4 and transpose 0; written B-flat3 also sounds 58. One note.
+        string xml = MusicXmlText.Score(MusicXmlText.ScorePart("P1", "Clarinet", 72, 1),
+            MusicXmlText.Part("P1",
+                "<measure number=\"1\"><attributes><divisions>2</divisions><time><beats>6</beats><beat-type>8</beat-type></time>"
+                    + "<transpose><chromatic>-2</chromatic></transpose></attributes>"
+                    + MusicXmlText.Note("C", 4, 6, "<tie type=\"start\"/><voice>1</voice>") + "</measure>"
+                + "<measure number=\"2\"><attributes><divisions>4</divisions><transpose><chromatic>0</chromatic></transpose></attributes>"
+                    + MusicXmlText.Note("B", 3, 12, "<tie type=\"stop\"/><voice>1</voice>", "-1") + "</measure>"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Notes.Length, Is.EqualTo(1), "the tie merges across the divisions change");
+        Assert.That(score.Notes[0].Pitch, Is.EqualTo(58));
+        Assert.That(score.Notes[0].Duration, Is.EqualTo(24));
+    }
+
+    [Test]
+    public void Transpose_Chromatic_Accepts_A_Decimal_Spelling()
+    {
+        // <chromatic> is the semitones type (xsd:decimal); "-2.0" is an ordinary B-flat transposition.
+        string xml = MusicXmlText.Score(MusicXmlText.ScorePart("P1", "Clarinet", 72, 1),
+            MusicXmlText.Part("P1", MusicXmlText.Measure(
+                "<attributes><divisions>4</divisions><transpose><chromatic>-2.0</chromatic></transpose></attributes>"
+                + MusicXmlText.Note("C", 4, 4))));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(issues, Is.Empty);
+        Assert.That(score.Notes[0].Pitch, Is.EqualTo(58));
+    }
+
+    [Test]
+    public void Note_Dynamics_Rejects_NonFinite_And_Negative()
+    {
+        string xml = MusicXmlText.Score(MusicXmlText.ScorePart("P1", "Piano"),
+            MusicXmlText.Part("P1", MusicXmlText.Measure(MusicXmlText.Attrs(4)
+                + "<note dynamics=\"NaN\"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>"
+                + "<note dynamics=\"-0.1\"><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration></note>")));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Assert.That(score.Notes[0].Velocity, Is.EqualTo(80), "a non-finite dynamics falls back to the default");
+        Assert.That(score.Notes[1].Velocity, Is.EqualTo(80), "a negative dynamics falls back to the default");
+        Assert.That(issues.Count, Is.EqualTo(2));
+        Assert.That(string.Join("\n", issues), Does.Contain("dynamics"));
+    }
+}

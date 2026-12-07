@@ -1,4 +1,4 @@
-# Mondocanto 0.10.0
+# Mondocanto 0.11.0
 
 One performer for a written score.
 
@@ -143,7 +143,8 @@ What MIDI reads as:
   later change becomes a flat per-mille tempo mark holding to the next change or the sounding
   end — the page, at every expression. The last span covers a pedal ring past the written
   length, so a pedaled tail keeps the tempo it was held at. The first complete time
-  signature's numerator is the meter (4 without one).
+  signature is the meter in quarters per bar — 6/8 bars at three quarters, not six (4 without
+  one); a meter that is not a whole number of quarters rounds and reports it.
 - **Pedal.** CC64 is channel state: it sustains every piano voice sounding on that channel,
   wherever the controller is written — a separate controller track still pedals the staves
   of its channel. A pedal still down at the end rings one tick past the written length, so
@@ -158,35 +159,50 @@ What MusicXML reads as — the notation MIDI cannot carry:
   rounds to the largest divisions and reports it). `<backup>` and `<forward>` move the
   cursor; rests advance it. The written length is the last note's end.
 - **Voices.** One voice per part, or one per part-and-`<voice>` where a part splits. The
-  timbre comes from the part's `<midi-instrument>` through the General MIDI map (the
-  percussion channel reads as bells); without one the voice is piano. Every voice enters at
-  level 0 with priority 0 and an automatic hand.
+  `<voice>` label is read as written, so non-integer labels (`upper`, `lower`) group as distinct
+  voices just as integer ones do; a direction's `<voice>` targets the matching label. Integer
+  labels order numerically (1, 2, 10), named labels ordinally. The timbre comes from the part's
+  `<midi-instrument>` through the General MIDI map (the percussion channel reads as bells);
+  without one the voice is piano. Every voice enters at level 0 with priority 0 and an automatic hand.
 - **Notes.** `<pitch>` (step/alter/octave) maps to a MIDI number, `<duration>` to ticks, and
-  `<velocity>` to a MIDI velocity (80 without one). `<tie>` merges tied notes into one;
-  `<chord>` shares an onset; grace and unpitched notes are skipped with a diagnostic. A pitch
-  outside 0–127 is reported and skipped.
+  `<velocity>` to a MIDI velocity (80 without one). The note's `dynamics` attribute also sets a
+  velocity: it is a percentage of the forte reference (90), so `dynamics="100"` sounds velocity
+  90 and `dynamics="50"` sounds 45, clamped to 1–127; a written `<velocity>` wins over it.
+  `<tie>` merges tied notes into one; `<chord>` shares an onset; grace and unpitched notes are
+  skipped with a diagnostic. A pitch outside 0–127 is reported and skipped.
+- **Transpose.** A transposing part's `<attributes><transpose>` is applied, so it sounds at
+  concert pitch: the written pitch plus `<chromatic>` semitones and 12 per `<octave-change>`
+  (a B-flat clarinet's written C4 sounds B-flat3). `<diatonic>` is staff-step spelling and does
+  not shift the sounding pitch. The transposition carries forward through the part like
+  divisions and can change mid-part; a transposed pitch outside 0–127 is reported and skipped.
 - **Articulation.** Staccato, accent and tenuto read as written; a note under a `<slur>` is
   legato unless it names its own articulation. This is what lets the string section's bow
   slur and the tenuto lean on an external score.
 - **Phrases and dynamics.** A `<slur>` span becomes a phrase mark — the span rubato eases and
   strings/horn breathe over. `<dynamics>` (ppp…fff) become flat phrase-dynamic spans and
   `<wedge>` hairpins become ramps between the written levels; a sforzando accents the note on
-  its attack. Dynamics are parts per thousand of the written velocity, the page at every
-  expression. A slur and the dynamics written under it merge into one phrase, so the written
-  level always sounds and the slur still gives rubato and breath their span.
+  its attack. Hairpins carry their `number`, so several simultaneous hairpins in one part each
+  pair with their own start/stop rather than crossing. Dynamics are parts per thousand of the
+  written velocity, the page at every expression. A slur and the dynamics written under it merge
+  into one phrase, so the written level always sounds and the slur still gives rubato and breath
+  their span.
 - **Tempo and meter.** `<sound tempo>` and `<metronome>` are the written tempo (120 without
   one); later changes become flat per-mille tempo marks through `ScoreMapping`, the last
-  span covering a pedal ring. The first `<time>` numerator is the meter (4 without one).
+  span covering a pedal ring. The first `<time>` is the meter in quarters per bar — numerator ×
+  4 / beat-type, so 6/8 bars at three quarters and 12/8 at six (4 without one); a meter that is
+  not a whole number of quarters (5/8) rounds to the nearest quarter and reports it.
 - **Pedal.** `<pedal type="start/stop/change">` maps through the shared sustain windows for
   piano voices only; a pedal still down at the end rings one tick past the written length.
   Pedal on a non-piano voice is reported, not mapped.
 
-Reading limits, not engine changes: a transposing part's `<transpose>` is not applied yet, so
-it reads at written pitch; phrase marks are score-wide (the engine's model), so dynamics in
-simultaneous parts follow the one phrase winner at a tick rather than each part independently;
-and bar lines use the time signature's numerator as quarters per bar, so a compound meter such
-as 6/8 bars at the numerator. A measure's cursor snaps to its bar line, so a short last voice
-does not pull the next downbeat early.
+Reading limits, not engine changes: phrase marks are score-wide (the engine's model), so
+dynamics in simultaneous parts follow the one phrase winner at a tick rather than each part
+independently, and overlapping hairpins in one voice share that voice's one dynamic contour. A
+part's first `<transpose>` applies to the whole part; per-staff transposition (`<transpose
+number="…">` on a multi-staff part) is not yet separated by staff. Additive meters are not
+summed: a sum (`<beats>3+2</beats>`) is not parsed and falls back to 4, and a composite
+(`2/4 + 3/8`) reads only its first signature. A measure's cursor snaps to its bar line, so a
+short last voice does not pull the next downbeat early.
 
 Malformed or truncated input is reported as diagnostics (`midi:` or `musicxml:` lines on
 standard error), never thrown: a damaged track or part keeps the notes read before the

@@ -24,7 +24,8 @@ namespace Mondocanto
     /// as written. An unreleased note is held to the end of its track and reported. The first
     /// tempo event is the written tempo (120 without one) and later changes become flat per-mille
     /// spans holding to the next change or the sounding end, so a pedal ring keeps the last tempo;
-    /// the first complete time signature's numerator is the meter (4 without one). CC64 is channel
+    /// the first complete time signature is the meter in quarters per bar (6/8 bars at three; 4
+    /// without one). CC64 is channel
     /// state: it sustains every piano voice sounding on that channel, wherever the controller is
     /// written. MIDI carries no phrase marks, so the score has none. The written length is the
     /// last note's end. Malformed input is reported, never thrown.
@@ -289,7 +290,7 @@ namespace Mondocanto
                 if (pedal.End > soundingEnd) soundingEnd = pedal.End;
             score.TempoMarks = ScoreMapping.TempoMarks(tempos, soundingEnd, issues);
 
-            // Meter: the first complete time signature's numerator. The page holds one meter.
+            // Meter: the first complete time signature as quarters per bar. The page holds one meter.
             bool meterFound = false;
             for (int t = 0; t < file.Tracks.Count && !meterFound; t++)
             {
@@ -305,7 +306,20 @@ namespace Mondocanto
                     if (ev.Payload[0] == 0)
                         issues.Add("midi: track " + (t + 1) + " declares a time signature with a zero numerator");
                     else
-                        score.BeatsPerBar = ev.Payload[0];
+                    {
+                        // The bar grid is quarters per bar (6/8 -> 3), matching the MusicXML reader.
+                        // The denominator byte is a power of two: 2 means a quarter, 3 an eighth.
+                        int denominator = ev.Payload[1] <= 30 ? 1 << ev.Payload[1] : 0;
+                        long quarters = (long)ev.Payload[0] * 4;
+                        bool exact = denominator > 0 && quarters % denominator == 0;
+                        int perBar = denominator > 0
+                            ? (int)Math.Round((double)quarters / denominator, MidpointRounding.AwayFromZero)
+                            : ev.Payload[0];
+                        score.BeatsPerBar = perBar < 1 ? 1 : perBar;
+                        if (!exact)
+                            issues.Add("midi: track " + (t + 1) + " has a " + ev.Payload[0] + "/" + denominator
+                                + " meter that is not a whole number of quarters; bar lines rounded to " + score.BeatsPerBar);
+                    }
                     break;
                 }
             }

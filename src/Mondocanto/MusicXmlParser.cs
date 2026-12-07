@@ -56,6 +56,16 @@ namespace Mondocanto
         public int BeatType;
     }
 
+    /// <summary>
+    /// A transposition declaration: the semitones to add to a written pitch to sound it at concert
+    /// pitch (chromatic + 12 per octave-change). The diatonic staff-step offset only respells the
+    /// note, so it does not enter the sounding pitch.
+    /// </summary>
+    internal sealed class MusicXmlTransposeEvent : MusicXmlEvent
+    {
+        public long Semitones;
+    }
+
     internal sealed class MusicXmlBackupEvent : MusicXmlEvent
     {
         public double Duration;
@@ -86,7 +96,10 @@ namespace Mondocanto
         public double Duration;
         public bool HasDuration;
         public int Velocity = -1;
-        public int Voice;
+        /// <summary>The note's dynamics attribute as a MIDI velocity (a percentage of the forte
+        /// reference 90), -1 when absent. A written &lt;velocity&gt; element wins over it.</summary>
+        public int Dynamics = -1;
+        public string Voice = "1";
         public string? InstrumentId;
         public string? Type;
         public int Dots;
@@ -106,7 +119,7 @@ namespace Mondocanto
     {
         public long Offset;
         public bool HasOffset;
-        public int Voice;
+        public string? Voice;
         public double SoundTempo = -1;
         public bool HasSoundTempo;
         public List<MusicXmlDirectionType> Types = new List<MusicXmlDirectionType>();
@@ -116,6 +129,8 @@ namespace Mondocanto
     {
         public string Kind = "";
         public string Name = "";
+        /// <summary>A wedge's number, so several simultaneous hairpins pair start/stop independently.</summary>
+        public string Number = "1";
         public double PerMinute;
         public bool HasPerMinute;
         public string BeatUnit = "quarter";
@@ -414,6 +429,32 @@ namespace Mondocanto
                     && int.TryParse(beatType.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int t))
                     part.Events.Add(new MusicXmlTimeEvent { Beats = b, BeatType = t });
             }
+            XElement? transpose = Child(el, "transpose");
+            if (transpose != null)
+            {
+                // Concert pitch adds the chromatic semitones and whole octaves; the diatonic
+                // staff-step offset only respells the note, so it is validated but not sounded.
+                XElement? diatonic = Child(transpose, "diatonic");
+                if (diatonic != null && !int.TryParse(diatonic.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int _))
+                    issues.Add("musicxml: part '" + part.Id + "' declares a transpose diatonic '" + diatonic.Value + "', not a number");
+                long chromatic = 0, octaveChange = 0;
+                XElement? chrom = Child(transpose, "chromatic");
+                if (chrom != null)
+                {
+                    // <chromatic> is the semitones type (a decimal); "-2.0" is as valid as "-2".
+                    if (double.TryParse(chrom.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double c)
+                        && !double.IsNaN(c) && !double.IsInfinity(c))
+                        chromatic = (long)Math.Round(c, MidpointRounding.AwayFromZero);
+                    else issues.Add("musicxml: part '" + part.Id + "' declares a transpose chromatic '" + chrom.Value + "', not a number");
+                }
+                XElement? oct = Child(transpose, "octave-change");
+                if (oct != null)
+                {
+                    if (int.TryParse(oct.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int o)) octaveChange = o;
+                    else issues.Add("musicxml: part '" + part.Id + "' declares a transpose octave-change '" + oct.Value + "', not a number");
+                }
+                part.Events.Add(new MusicXmlTransposeEvent { Semitones = chromatic + 12 * octaveChange });
+            }
         }
 
         private static void ParseNote(XElement el, MusicXmlPartData part, IList<string> issues)
@@ -436,9 +477,23 @@ namespace Mondocanto
             XElement? velocity = Child(el, "velocity");
             if (velocity != null && int.TryParse(velocity.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
                 note.Velocity = v;
+            // The dynamics attribute is a percentage of the forte reference (90), not a raw velocity.
+            string? dynamics = Attr(el, "dynamics");
+            if (dynamics != null)
+            {
+                // The attribute is a non-negative decimal percentage; NaN, infinity and negatives are malformed.
+                if (double.TryParse(dynamics, NumberStyles.Float, CultureInfo.InvariantCulture, out double pct)
+                    && !double.IsNaN(pct) && !double.IsInfinity(pct) && pct >= 0)
+                    note.Dynamics = (int)Math.Round(pct * 90 / 100, MidpointRounding.AwayFromZero);
+                else
+                    issues.Add("musicxml: part '" + part.Id + "' has a note dynamics '" + dynamics + "', not a non-negative number");
+            }
             XElement? voice = Child(el, "voice");
-            if (voice != null && int.TryParse(voice.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int vv))
-                note.Voice = vv;
+            if (voice != null)
+            {
+                string label = voice.Value.Trim();
+                note.Voice = label.Length > 0 ? label : "1";
+            }
             note.Type = Child(el, "type")?.Value.Trim();
             note.Dots = Children(el, "dot").Count();
             XElement? instrument = Child(el, "instrument");
@@ -502,8 +557,11 @@ namespace Mondocanto
                 dir.HasOffset = true;
             }
             XElement? voice = Child(el, "voice");
-            if (voice != null && int.TryParse(voice.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v))
-                dir.Voice = v;
+            if (voice != null)
+            {
+                string label = voice.Value.Trim();
+                dir.Voice = label.Length > 0 ? label : null;
+            }
             XElement? sound = Child(el, "sound");
             if (sound != null)
             {
@@ -538,7 +596,7 @@ namespace Mondocanto
                         dir.Types.Add(new MusicXmlDirectionType { Kind = "dynamics", Name = d.Name.LocalName });
                 XElement? wedge = Child(dt, "wedge");
                 if (wedge != null)
-                    dir.Types.Add(new MusicXmlDirectionType { Kind = "wedge", Name = Attr(wedge, "type") ?? "" });
+                    dir.Types.Add(new MusicXmlDirectionType { Kind = "wedge", Name = Attr(wedge, "type") ?? "", Number = Attr(wedge, "number") ?? "1" });
                 XElement? pedal = Child(dt, "pedal");
                 if (pedal != null)
                     dir.Types.Add(new MusicXmlDirectionType { Kind = "pedal", Name = Attr(pedal, "type") ?? "" });

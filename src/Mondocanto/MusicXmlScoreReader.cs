@@ -24,8 +24,9 @@ namespace Mondocanto
     /// skipped with a diagnostic. Articulations read staccato, accent, tenuto and legato; a note
     /// under a slur is legato. Slurs become phrase marks — the breath and rubato MIDI could not
     /// carry — and dynamics and wedges become phrase dynamics. Pedal maps through the shared
-    /// windows, tempo through the shared per-mille spans, and the first time signature's numerator
-    /// is the meter. Malformed input is reported, never thrown; a damaged part keeps what it read.
+    /// windows, tempo through the shared per-mille spans, and the first time signature is the meter
+    /// in quarters per bar (6/8 bars at three). A transposing part sounds at concert pitch.
+    /// Malformed input is reported, never thrown; a damaged part keeps what it read.
     /// </summary>
     public sealed class MusicXmlScoreReader : IScoreReader
     {
@@ -45,12 +46,12 @@ namespace Mondocanto
 
         private sealed class VoiceBuild
         {
-            public int Number;
+            public string Label = "1";
             public string? InstrumentId;
             public List<ScoreNote> Notes = new List<ScoreNote>();
             public List<PhraseMark> Slurs = new List<PhraseMark>();
             public List<(long Tick, int PerMille)> Dynamics = new List<(long Tick, int PerMille)>();
-            public List<(long Tick, string Type)> Wedges = new List<(long Tick, string Type)>();
+            public List<(long Tick, string Type, string Number)> Wedges = new List<(long Tick, string Type, string Number)>();
             public List<(long Tick, bool Down)> Pedal = new List<(long Tick, bool Down)>();
             public Dictionary<int, ScoreNote> OpenTies = new Dictionary<int, ScoreNote>();
             public Dictionary<string, long> SlurStart = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -62,7 +63,7 @@ namespace Mondocanto
         {
             public string Id = "";
             public MusicXmlPartInfo? Info;
-            public Dictionary<int, VoiceBuild> Voices = new Dictionary<int, VoiceBuild>();
+            public Dictionary<string, VoiceBuild> Voices = new Dictionary<string, VoiceBuild>(StringComparer.Ordinal);
             public List<(long Tick, MusicXmlDirectionEvent Dir)> Directions = new List<(long Tick, MusicXmlDirectionEvent Dir)>();
         }
 
@@ -95,11 +96,11 @@ namespace Mondocanto
             foreach (PartBuild part in parts)
             {
                 bool single = part.Voices.Values.Count(v => v.Notes.Count > 0) == 1;
-                foreach (VoiceBuild vb in part.Voices.Values.OrderBy(v => v.Number))
+                foreach (VoiceBuild vb in part.Voices.Values.OrderBy(v => v.Label, VoiceLabelOrder.Instance))
                 {
                     if (vb.Notes.Count == 0) continue;
                     int index = voices.Count;
-                    string id = single ? part.Id : part.Id + "-v" + vb.Number;
+                    string id = single ? part.Id : part.Id + "-v" + vb.Label;
                     string uniqueId = id;
                     for (int suffix = 2; usedIds.Contains(uniqueId); suffix++) uniqueId = id + "-" + suffix;
                     usedIds.Add(uniqueId);
@@ -124,7 +125,7 @@ namespace Mondocanto
             {
                 foreach ((long tick, MusicXmlDirectionEvent dir) in part.Directions)
                 {
-                    if (dir.Voice > 0 && dir.Voice != vb.Number) continue;
+                    if (dir.Voice != null && dir.Voice != vb.Label) continue;
                     foreach (MusicXmlDirectionType type in dir.Types)
                     {
                         if (type.Kind == "dynamics")
@@ -132,7 +133,7 @@ namespace Mondocanto
                             if (DynamicPerMille(type.Name, out int perMille)) vb.Dynamics.Add((tick, perMille));
                             else if (IsAccentDynamic(type.Name)) ApplyAccent(vb, tick);
                         }
-                        else if (type.Kind == "wedge") vb.Wedges.Add((tick, type.Name));
+                        else if (type.Kind == "wedge") vb.Wedges.Add((tick, type.Name, type.Number));
                         else if (type.Kind == "pedal")
                         {
                             if (type.Name == "start") vb.Pedal.Add((tick, true));
@@ -202,6 +203,7 @@ namespace Mondocanto
             long chordOnset = 0;
             int eventIndex = 0;
             int currentBeats = 4, currentBeatType = 4;
+            long currentTranspose = 0;
             long measureStart = 0;
             bool inMeasure = false;
 
@@ -224,7 +226,9 @@ namespace Mondocanto
             long MeasureWidth()
             {
                 if (currentDiv <= 0 || currentBeatType <= 0 || currentBeats <= 0) return 0;
-                return (long)currentDiv * 4 * currentBeats / currentBeatType;
+                // The cursor is in normalized ticks, so the bar width is quarters times the score's
+                // ticks-per-quarter, not the part's local divisions (which may differ mid-part).
+                return (long)target * 4 * currentBeats / currentBeatType;
             }
 
             foreach (MusicXmlEvent ev in part.Events)
@@ -245,9 +249,19 @@ namespace Mondocanto
                         if (!meterFound)
                         {
                             meterFound = true;
-                            if (t.Beats > 0) score.BeatsPerBar = t.Beats;
+                            if (t.Beats > 0)
+                            {
+                                // The bar grid is quarters per bar: 6/8 bars at three quarters, not six.
+                                score.BeatsPerBar = QuartersPerBar(t.Beats, t.BeatType, out bool exact);
+                                if (!exact)
+                                    issues.Add("musicxml: part '" + build.Id + "' has a " + t.Beats + "/" + t.BeatType
+                                        + " meter that is not a whole number of quarters; bar lines rounded to " + score.BeatsPerBar);
+                            }
                             else issues.Add("musicxml: part '" + build.Id + "' declares a time signature with a zero numerator");
                         }
+                        break;
+                    case MusicXmlTransposeEvent tr:
+                        currentTranspose = tr.Semitones;
                         break;
                     case MusicXmlMeasureEvent _:
                         // A measure's last voice may leave the cursor short of the bar line; the
@@ -287,7 +301,7 @@ namespace Mondocanto
                         if (hasMark) build.Directions.Add((tick, dir));
                         break;
                     case MusicXmlNoteEvent n:
-                        WalkNote(n, build, target, currentDiv, ref cursor, ref chordOnset, Convert, issues);
+                        WalkNote(n, build, target, currentDiv, currentTranspose, ref cursor, ref chordOnset, Convert, issues);
                         break;
                 }
             }
@@ -296,7 +310,7 @@ namespace Mondocanto
         }
 
         private static void WalkNote(MusicXmlNoteEvent n, PartBuild build, int target, int currentDiv,
-            ref long cursor, ref long chordOnset, Func<double, int, long> convert, IList<string> issues)
+            long transpose, ref long cursor, ref long chordOnset, Func<double, int, long> convert, IList<string> issues)
         {
             if (n.Grace)
             {
@@ -320,23 +334,26 @@ namespace Mondocanto
                 return;
             }
             if (n.Pitch < 0) { cursor = SatAdd(cursor, ticks); return; }
-            if (n.Pitch > 127)
+            // A transposing part sounds at concert pitch: written plus the chromatic/octave shift.
+            long sounding = n.Pitch + transpose;
+            if (sounding < 0 || sounding > 127)
             {
-                issues.Add("musicxml: part '" + build.Id + "' has pitch " + n.Pitch + " outside the MIDI range; it is skipped");
+                issues.Add("musicxml: part '" + build.Id + "' has pitch " + sounding + " outside the MIDI range; it is skipped");
                 cursor = SatAdd(cursor, ticks);
                 return;
             }
+            int pitch = (int)sounding;
             if (ticks <= 0)
             {
                 issues.Add("musicxml: part '" + build.Id + "' has a note with no duration; it is skipped");
                 return;
             }
 
-            int voiceNumber = n.Voice > 0 ? n.Voice : 1;
-            if (!build.Voices.TryGetValue(voiceNumber, out VoiceBuild? vb))
+            string label = string.IsNullOrWhiteSpace(n.Voice) ? "1" : n.Voice;
+            if (!build.Voices.TryGetValue(label, out VoiceBuild? vb))
             {
-                vb = new VoiceBuild { Number = voiceNumber };
-                build.Voices[voiceNumber] = vb;
+                vb = new VoiceBuild { Label = label };
+                build.Voices[label] = vb;
             }
             if (vb.InstrumentId == null && n.InstrumentId != null) vb.InstrumentId = n.InstrumentId;
 
@@ -350,36 +367,38 @@ namespace Mondocanto
             ScoreNote emitted = null!;
             // A tie continues only the note it is adjacent to; a rest between breaks it.
             bool merged = false;
-            if (tieStop && vb.OpenTies.TryGetValue(n.Pitch, out ScoreNote? open))
+            if (tieStop && vb.OpenTies.TryGetValue(pitch, out ScoreNote? open))
             {
                 if (onset == SatAdd(open.Start, open.Duration))
                 {
                     open.Duration = SatAdd(open.Duration, ticks);
                     end = SatAdd(open.Start, open.Duration);
                     emitted = open;
-                    if (tieStart) vb.OpenTies[n.Pitch] = open;
-                    else vb.OpenTies.Remove(n.Pitch);
+                    if (tieStart) vb.OpenTies[pitch] = open;
+                    else vb.OpenTies.Remove(pitch);
                     merged = true;
                 }
                 else
                 {
-                    vb.OpenTies.Remove(n.Pitch);
+                    vb.OpenTies.Remove(pitch);
                 }
             }
             if (!merged)
             {
                 if (tieStop) issues.Add("musicxml: part '" + build.Id + "' has a tie stop that does not continue a sounding note");
-                int velocity = n.Velocity >= 0 ? Math.Max(1, Math.Min(127, n.Velocity)) : 80;
+                int velocity = n.Velocity >= 0 ? Math.Max(1, Math.Min(127, n.Velocity))
+                    : n.Dynamics >= 0 ? Math.Max(1, Math.Min(127, n.Dynamics))
+                    : 80;
                 emitted = new ScoreNote
                 {
-                    Pitch = n.Pitch,
+                    Pitch = pitch,
                     Start = onset,
                     Duration = ticks,
                     Velocity = velocity,
                     Articulation = ExplicitArticulation(n.Articulations),
                 };
                 vb.Notes.Add(emitted);
-                if (tieStart) vb.OpenTies[n.Pitch] = emitted;
+                if (tieStart) vb.OpenTies[pitch] = emitted;
             }
 
             bool underSlur = vb.OpenSlurs.Count > 0;
@@ -483,23 +502,24 @@ namespace Mondocanto
             if (vb.End <= 0) return;
 
             var wedges = new List<(long Start, long End)>();
-            long openWedge = -1;
-            foreach ((long tick, string type) in vb.Wedges.OrderBy(w => w.Tick))
+            // One open slot per wedge number, so simultaneous hairpins pair with their own stops.
+            var openWedges = new Dictionary<string, long>(StringComparer.Ordinal);
+            foreach ((long tick, string type, string number) in vb.Wedges.OrderBy(w => w.Tick))
             {
                 if (type == "crescendo" || type == "diminuendo")
                 {
-                    if (openWedge >= 0) wedges.Add((openWedge, tick));
-                    openWedge = tick;
+                    if (openWedges.TryGetValue(number, out long prev)) wedges.Add((prev, tick));
+                    openWedges[number] = tick;
                 }
                 else if (type == "stop")
                 {
-                    if (openWedge >= 0) { wedges.Add((openWedge, tick)); openWedge = -1; }
+                    if (openWedges.TryGetValue(number, out long start)) { wedges.Add((start, tick)); openWedges.Remove(number); }
                     else issues.Add("musicxml: a wedge stop without a start");
                 }
             }
-            if (openWedge >= 0)
+            foreach (KeyValuePair<string, long> open in openWedges)
             {
-                wedges.Add((openWedge, vb.End));
+                wedges.Add((open.Value, vb.End));
                 issues.Add("musicxml: a wedge is never stopped; held to the end");
             }
 
@@ -647,6 +667,39 @@ namespace Mondocanto
                 return max;
             }
             return (int)lcm;
+        }
+
+        /// <summary>
+        /// A time signature as the bar's length in quarter notes — the engine's bar grid. 6/8 bars
+        /// at three quarters, not six. A meter that is not a whole number of quarters (5/8) rounds
+        /// to the nearest quarter and reports exact=false so the caller can say so.
+        /// </summary>
+        private static int QuartersPerBar(int beats, int beatType, out bool exact)
+        {
+            if (beatType <= 0) { exact = false; return beats < 1 ? 1 : beats; }
+            long quarters = (long)beats * 4;
+            exact = quarters % beatType == 0;
+            int result = (int)Math.Round((double)quarters / beatType, MidpointRounding.AwayFromZero);
+            return result < 1 ? 1 : result;
+        }
+
+        /// <summary>
+        /// Orders voice labels: integer labels numerically (1, 2, 10), then named labels ordinally,
+        /// so a part's voices keep a stable, readable order whatever they are called.
+        /// </summary>
+        private sealed class VoiceLabelOrder : IComparer<string>
+        {
+            public static readonly VoiceLabelOrder Instance = new VoiceLabelOrder();
+            public int Compare(string? x, string? y)
+            {
+                x ??= ""; y ??= "";
+                bool xn = int.TryParse(x, NumberStyles.Integer, CultureInfo.InvariantCulture, out int xi);
+                bool yn = int.TryParse(y, NumberStyles.Integer, CultureInfo.InvariantCulture, out int yi);
+                if (xn && yn) return xi.CompareTo(yi);
+                if (xn) return -1;
+                if (yn) return 1;
+                return string.CompareOrdinal(x, y);
+            }
         }
 
         private static long Gcd(long a, long b)
