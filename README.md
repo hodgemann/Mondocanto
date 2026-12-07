@@ -1,4 +1,4 @@
-# Mondocanto 0.15.0
+# Mondocanto 0.16.0
 
 One performer for a written score.
 
@@ -395,8 +395,9 @@ written legato through bar 7 would have run 13.3 s on one breath.
 
 ## Sound
 
-`--sound house|rich` chooses the tone. `house` (the default) is the shipped additive voice, so
-every existing render is unchanged. `rich` is an opt-in richer reading of the same four timbres:
+`--sound house|rich|sampled` chooses the tone. `house` (the default) is the shipped additive voice,
+so every existing render is unchanged. `rich` is an opt-in richer reading of the same four timbres;
+`sampled` plays real recorded instrument samples (see [Sampled](#sampled) below):
 
 ```bash
 dotnet run --project src/Mondocanto.Cli -- render --out lantern-rich.wav --sound rich
@@ -427,6 +428,45 @@ and unison are pure functions of each note's identity and age, and `rich` is par
 determinism key. The house sound stays byte-identical to the shipped references; rich renders to a
 new file and never re-baselines the house listening pieces. The four timbres and the score-reading
 seam are unchanged — rich is a rendering style over the same instruments, not new ones.
+
+### Sampled
+
+`--sound sampled` plays real recorded instrument samples for the four house timbres instead of
+synthesizing them. It is opt-in; `house` and `rich` are unchanged.
+
+```bash
+scripts/fetch-samples.sh   # one-time: fetch the samples into samples/ (gitignored)
+dotnet run --project src/Mondocanto.Cli -- render --out lantern-sampled.wav --sound sampled
+dotnet run --project src/Mondocanto.Cli -- render --out moonlight-sampled.wav --score listening/beethoven-moonlight-op27no2-mvt1.mid --expression 100 --sound sampled
+dotnet run --project src/Mondocanto.Cli -- render --out winter-sampled.wav --score listening/vivaldi-winter-rv297-mvt1.mid --expression 100 --sound sampled
+```
+
+The samples are not in the repository: `scripts/fetch-samples.sh` fetches them once into `samples/`
+(gitignored), and they keep their own licences — see [`listening/SAMPLES.md`](listening/SAMPLES.md).
+After the fetch, normal use needs only `--sound sampled`. Without the samples, `--sound sampled`
+reports `samples:` and writes nothing; `house` and `rich` never need them.
+
+- **Piano.** Ivy Audio *Piano in 162*, a Steinway B grand: five dynamic levels and two round-robins
+  per note, chromatically sampled. A harder strike selects a brighter layer; repeated strikes
+  alternate round-robins so a trill never machine-guns.
+- **Strings.** VSCO-2-CE cello, viola and violin sections plus a solo violin (CC0). Sustained notes
+  loop their take with a crossfade, so a long bow never runs out of sample.
+- **Horn.** VSCO-2-CE french horn (CC0), sustained and staccato takes; a staccato note picks the
+  staccato recording.
+- **Bell.** VCSL tubular bells (CC0), with dynamic layers and round-robins.
+
+Sampled keeps the same note times, gestures and expression as house — it changes only the tone.
+Velocity, articulation, pedal and every gesture's timing are honoured exactly: the performer still
+places the attacks, rolls, leads, breaths and damper falls, and the sample plays under that envelope.
+Pitch is resampled from each take's recorded root with cubic interpolation; the hall reverb rings on
+the sampled bus as it does on rich, and a one-pass sampled export mixes the same two-second tail.
+
+Sampled is deterministic: the same seed, score, expression, intensity, sample rate, gesture set,
+sound **and sample library** always produce the same samples, independent of the buffer size a host
+mixes in. Round-robin and layer choice are pure functions of the note's identity, never of playback
+history. The house sound stays byte-identical to the shipped references. The engine decodes WAV and
+reads the sample maps itself (a minimal SFZ reader and filename scanning) — no audio library is
+linked, and the library still targets netstandard2.1 with System.* only.
 
 ## Repertoire
 
@@ -505,9 +545,11 @@ dotnet test
 
 | Path | Contents |
 | --- | --- |
-| `src/Mondocanto` | score, performer, hands, bowing, technique notices, conductor, synthesizer, WAV writer, repertoire, score readers (MIDI and MusicXML) |
+| `src/Mondocanto` | score, performer, hands, bowing, technique notices, conductor, synthesizer, sample library and sampled voice, WAV writer, repertoire, score readers (MIDI and MusicXML) |
 | `src/Mondocanto.Cli` | `mondocanto render` |
-| `tests/Mondocanto.Tests` | performer, conductor, synthesizer, hands, bowing, instrument, WAV, MIDI and MusicXML reader tests |
+| `tests/Mondocanto.Tests` | performer, conductor, synthesizer, hands, bowing, instrument, WAV, sampled sound, MIDI and MusicXML reader tests |
+| `scripts/fetch-samples.sh` | one-time fetch of the recorded samples for `--sound sampled` |
+| `samples/` | recorded samples (gitignored; fetched, not committed) — see `listening/SAMPLES.md` |
 
 ## Licence
 

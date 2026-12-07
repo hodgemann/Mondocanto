@@ -13,6 +13,8 @@ namespace Mondocanto
         public int Pitch;
         public int Velocity;
         public Timbre Timbre;
+        /// <summary>The written articulation; the sampled horn uses it to pick a staccato take.</summary>
+        public Articulation Articulation;
         public long Tick;
         public long StartSample;
         public long EndSample;
@@ -113,7 +115,7 @@ namespace Mondocanto
         private int _pendingBar = -1;
         private int _pendingLevel;
         private float[] _mono = Array.Empty<float>();
-        // The rich sound's hall reverb, created on first write; the house sound leaves it null.
+        // The rich and sampled sounds' hall reverb, created on first write; the house sound leaves it null.
         private HallReverb? _reverb;
         // The bow's last sounded attack per desk, carried across the joins of the current piece.
         private BowPerformer.Seed? _bowSeed;
@@ -1060,11 +1062,11 @@ namespace Mondocanto
 
         private void Write(float[] interleaved, int channels, int frames, float volume)
         {
-            bool rich = _plan.Sound == Sound.Rich;
-            if (rich && _reverb == null) _reverb = new HallReverb(_plan.SampleRate);
+            bool hall = _plan.Sound == Sound.Rich || _plan.Sound == Sound.Sampled;
+            if (hall && _reverb == null) _reverb = new HallReverb(_plan.SampleRate);
             for (int i = 0; i < frames; i++)
             {
-                double bus = rich ? _reverb!.Process(_mono[i]) : _mono[i];
+                double bus = hall ? _reverb!.Process(_mono[i]) : _mono[i];
                 float sample = (float)Math.Tanh(bus) * volume;
                 int at = i * channels;
                 for (int c = 0; c < channels; c++) interleaved[at + c] = sample;
@@ -1144,6 +1146,7 @@ namespace Mondocanto
                 Pitch = note.Pitch,
                 Velocity = note.Velocity,
                 Timbre = note.Timbre,
+                Articulation = note.Articulation,
                 Tick = note.Tick,
                 StartSample = note.StartSample + shift,
                 EndSample = note.EndSample + shift,

@@ -1,0 +1,582 @@
+// Copyright 2026 🪿 MAXIMUM GOOSE LABORATORY
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+
+namespace Mondocanto
+{
+    /// <summary>One recorded take of a note: a WAV file plus how it maps and loops.</summary>
+    internal sealed class SampleTake
+    {
+        public string Path = "";
+        public float Trim = 1f;
+        public bool Loop;
+        public long LoopStart, LoopEnd, Xfade;   // source frames
+        public float[]? Data;                      // decoded mono, cached
+        public int Rate;
+        public long Frames;
+    }
+
+    /// <summary>A (key, velocity-layer) slot with one or more round-robin takes.</summary>
+    internal sealed class SampleSlot
+    {
+        public int RootPitch, LoKey, HiKey, LoVel, HiVel;
+        /// <summary>Lower wins when several sources cover a pitch, so a voice stays on one instrument.</summary>
+        public int Priority;
+        public readonly List<SampleTake> Takes = new List<SampleTake>();
+    }
+
+    /// <summary>
+    /// The recorded samples behind <see cref="Sound.Sampled"/>, mapped onto the four house timbres.
+    /// Loads lazily from a samples directory (see <see cref="TryFindRoot"/>); each take decodes on
+    /// first use and stays cached. Selection is a pure function of pitch, velocity and note identity,
+    /// so a render is deterministic and independent of the host's chunk size. The house and rich
+    /// sounds never touch this library.
+    /// </summary>
+    internal sealed class SampleLibrary
+    {
+        internal SampleSlot[] Piano = Array.Empty<SampleSlot>();
+        internal SampleSlot[] Strings = Array.Empty<SampleSlot>();
+        internal SampleSlot[] Horn = Array.Empty<SampleSlot>();
+        internal SampleSlot[] HornStac = Array.Empty<SampleSlot>();
+        internal SampleSlot[] Bell = Array.Empty<SampleSlot>();
+
+        private readonly object _gate = new object();
+        private readonly string _root;
+
+        private SampleLibrary(string root) { _root = root; }
+
+        internal string Root => _root;
+
+        /// <summary>
+        /// Finds the samples directory: the MONDOCANTO_SAMPLES environment variable, else a
+        /// "samples" folder walked up from the current directory and the assembly location.
+        /// </summary>
+        internal static bool TryFindRoot(out string root)
+        {
+            root = "";
+            string? env = Environment.GetEnvironmentVariable("MONDOCANTO_SAMPLES");
+            if (!string.IsNullOrWhiteSpace(env) && Directory.Exists(env)) { root = env; return true; }
+            foreach (string start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+            {
+                string? dir = start;
+                while (!string.IsNullOrEmpty(dir))
+                {
+                    string candidate = Path.Combine(dir, "samples");
+                    if (Directory.Exists(candidate) && LooksLikeLibrary(candidate)) { root = candidate; return true; }
+                    dir = Path.GetDirectoryName(dir);
+                }
+            }
+            return false;
+        }
+
+        private static bool LooksLikeLibrary(string dir)
+        {
+            return Directory.Exists(Path.Combine(dir, "vsco2ce"))
+                || Directory.Exists(Path.Combine(dir, "piano162"))
+                || Directory.Exists(Path.Combine(dir, "SalamanderGrandPianoV3_48khz24bit"));
+        }
+
+        /// <summary>Loads the map for a samples root. Returns null when the root has no usable samples.</summary>
+        internal static SampleLibrary? Load(string root)
+        {
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return null;
+            var lib = new SampleLibrary(root);
+            lib.Piano = BuildPiano(root);
+            lib.Strings = BuildStrings(root);
+            lib.Horn = BuildHorn(root, false);
+            lib.HornStac = BuildHorn(root, true);
+            lib.Bell = BuildBell(root);
+            if (lib.Piano.Length == 0 && lib.Strings.Length == 0 && lib.Horn.Length == 0 && lib.Bell.Length == 0)
+                return null;
+            return lib;
+        }
+
+        internal SampleSlot[] SlotsFor(Timbre timbre, Articulation articulation)
+        {
+            switch (timbre)
+            {
+                case Timbre.Strings: return Strings;
+                case Timbre.Horn: return articulation == Articulation.Staccato && HornStac.Length > 0 ? HornStac : Horn;
+                case Timbre.Bell: return Bell;
+                default: return Piano;
+            }
+        }
+
+        /// <summary>Decodes a take on first use and caches it. Thread-safe; deterministic.</summary>
+        internal void EnsureDecoded(SampleTake take)
+        {
+            if (take.Data != null) return;
+            lock (_gate)
+            {
+                if (take.Data != null) return;
+                byte[] bytes = File.ReadAllBytes(take.Path);
+                if (SampleWav.TryDecode(bytes, out float[] mono, out int rate))
+                {
+                    take.Data = mono;
+                    take.Rate = rate;
+                    take.Frames = mono.Length;
+                }
+                else
+                {
+                    take.Data = Array.Empty<float>();
+                    take.Rate = 44100;
+                    take.Frames = 0;
+                }
+                if (take.Loop && take.Frames > 0)
+                {
+                    // No embedded loop points: a crossfade loop over the settled sustain, past the
+                    // attack and before the natural release. The crossfade hides the seam.
+                    long attack = Math.Min((long)(take.Rate * 1.5), take.Frames / 4);
+                    long tail = Math.Min((long)(take.Rate * 0.4), take.Frames / 8);
+                    take.LoopStart = attack;
+                    take.LoopEnd = take.Frames - tail;
+                    long body = take.LoopEnd - take.LoopStart;
+                    take.Xfade = Math.Min((long)(take.Rate * 0.3), body / 4);
+                    if (take.LoopEnd <= take.LoopStart || take.Xfade <= 0) take.Loop = false;
+                }
+            }
+        }
+
+        // ---- piano ----
+
+        private static SampleSlot[] BuildPiano(string root)
+        {
+            // Piano in 162 (grand, 5 dynamics, 2 round-robins) is the shipped piano; Salamander
+            // (16 layers) and the CC0 uprights are alternates the loader also understands.
+            string p162 = Path.Combine(root, "piano162");
+            if (Directory.Exists(p162))
+            {
+                string? sfz = FindSfz(p162);
+                if (sfz != null)
+                {
+                    SampleSlot[] slots = FromSfz(sfz, loop: false, trim: 2.2f);
+                    if (slots.Length > 0) return slots;
+                }
+            }
+            string yamaha = Path.Combine(root, "vcsl", "Chordophones", "Zithers", "Upright Piano, Yamaha", "Sustains");
+            if (Directory.Exists(yamaha))
+            {
+                SampleSlot[] slots = ScanNamed(yamaha, Timbre.Piano, loop: false, dynOrder: null, trim: 4.0f, octaveOffset: 1);
+                if (slots.Length > 0) return slots;
+            }
+            string ur1 = Path.Combine(root, "vsco2ce", "Keys", "Upright Nr1");
+            if (Directory.Exists(ur1))
+            {
+                SampleSlot[] slots = ScanNamed(ur1, Timbre.Piano, loop: false, dynOrder: new[] { "pp", "mf", "f" }, trim: 4.0f, octaveOffset: 1);
+                if (slots.Length > 0) return slots;
+            }
+            string salamander = Path.Combine(root, "SalamanderGrandPianoV3_48khz24bit");
+            if (Directory.Exists(salamander))
+            {
+                string? sfz = FindSfz(salamander);
+                if (sfz != null) return FromSfz(sfz, loop: false, trim: 4.0f);
+            }
+            return Array.Empty<SampleSlot>();
+        }
+
+        private static string? FindSfz(string dir)
+        {
+            // Prefer the plain (non-retuned, non-NoFX) mapping; any .sfz will do.
+            string[] all = Directory.GetFiles(dir, "*.sfz", SearchOption.AllDirectories);
+            if (all.Length == 0) return null;
+            Array.Sort(all, StringComparer.OrdinalIgnoreCase);
+            // Prefer the close mic, then a plain (non-retuned, non-NoFX) mapping.
+            foreach (string f in all)
+                if (Path.GetFileName(f).ToLowerInvariant().Contains("close")) return f;
+            foreach (string f in all)
+            {
+                string n = Path.GetFileName(f).ToLowerInvariant();
+                if (!n.Contains("retuned") && !n.Contains("nofx")) return f;
+            }
+            return all[0];
+        }
+
+        // ---- strings ----
+
+        private static SampleSlot[] BuildStrings(string root)
+        {
+            var slots = new List<SampleSlot>();
+            string vsco = Path.Combine(root, "vsco2ce", "Strings");
+            // VSCO names middle C "C3" (+12); the solo violin uses scientific names (0). Sections
+            // outrank the solo so the strings voice stays a section across its register.
+            AddScan(slots, Path.Combine(vsco, "Cello Section", "susvib"), Timbre.Strings, loop: true, trim: 4.1f, octaveOffset: 1, priority: 0);
+            AddScan(slots, Path.Combine(vsco, "Viola Section", "susvib"), Timbre.Strings, loop: true, trim: 5.0f, octaveOffset: 1, priority: 0);
+            AddScan(slots, Path.Combine(vsco, "Violin Section", "susVib"), Timbre.Strings, loop: true, trim: 13.0f, octaveOffset: 1, priority: 0);
+            AddScan(slots, Path.Combine(vsco, "Solo Violin", "Arco Vib"), Timbre.Strings, loop: true, dynOrder: new[] { "p", "f" }, trim: 7.7f, octaveOffset: 0, priority: 1);
+            return slots.ToArray();
+        }
+
+        // ---- horn ----
+
+        private static SampleSlot[] BuildHorn(string root, bool stac)
+        {
+            string dir = Path.Combine(root, "vsco2ce", "Brass", "F Horn", stac ? "stac" : "sus");
+            if (!Directory.Exists(dir)) return Array.Empty<SampleSlot>();
+            return ScanNamed(dir, Timbre.Horn, loop: !stac, dynOrder: null, trim: stac ? 2.4f : 11.5f, octaveOffset: 1);
+        }
+
+        // ---- bell ----
+
+        private static SampleSlot[] BuildBell(string root)
+        {
+            var slots = new List<SampleSlot>();
+            string idi = Path.Combine(root, "vcsl", "Idiophones", "Struck Idiophones");
+            // VCSL names middle C "C3" (+12). Bells 1 (full dynamics) outranks Bells 2.
+            AddScan(slots, Path.Combine(idi, "Tubular Bells 1"), Timbre.Bell, loop: false, dynOrder: new[] { "pp", "p", "f", "ff", "fff" }, trim: 3.5f, octaveOffset: 1, priority: 0);
+            AddScan(slots, Path.Combine(idi, "Tubular Bells 2"), Timbre.Bell, loop: false, trim: 3.8f, octaveOffset: 1, priority: 1);
+            return slots.ToArray();
+        }
+
+        private static void AddScan(List<SampleSlot> slots, string dir, Timbre timbre, bool loop, string[]? dynOrder = null, float trim = 1f, int octaveOffset = 0, int priority = 0)
+        {
+            if (!Directory.Exists(dir)) return;
+            slots.AddRange(ScanNamed(dir, timbre, loop, dynOrder, trim, octaveOffset, priority));
+        }
+
+        /// <summary>
+        /// Builds slots from a folder of WAVs named ..._NOTE_vN_rrN.wav (or _dyn_rrN). The note name
+        /// gives the root pitch; the velocity token (vN / vlN / a dynamic word) gives the layer; the
+        /// rr token gives round-robin alternates. Key ranges are the midpoints between neighbouring
+        /// sampled roots, so every pitch maps to its nearest recorded note.
+        /// </summary>
+        private static SampleSlot[] ScanNamed(string dir, Timbre timbre, bool loop, string[]? dynOrder, float trim, int octaveOffset = 0, int priority = 0)
+        {
+            string[] files = Directory.GetFiles(dir, "*.wav", SearchOption.AllDirectories);
+            var byRoot = new Dictionary<int, List<(int vel, string path)>>();
+            foreach (string f in files)
+            {
+                string n = Path.GetFileNameWithoutExtension(f);
+                int root = ParseNote(n);
+                if (root < 0) continue;
+                root += octaveOffset * 12;
+                if (root < 0 || root > 127) continue;
+                int vel = ParseVel(n, dynOrder, out _);
+                if (!byRoot.TryGetValue(root, out var list)) { list = new List<(int, string)>(); byRoot[root] = list; }
+                list.Add((vel, f));
+            }
+            if (byRoot.Count == 0) return Array.Empty<SampleSlot>();
+
+            var bySlot = new Dictionary<(int, int), SampleSlot>();
+            foreach (KeyValuePair<int, List<(int vel, string path)>> kv in byRoot)
+            {
+                int root = kv.Key;
+                // Velocity bands are per root, from the layers THIS note actually has, so a note
+                // missing a layer never borrows a distant recording's layer.
+                var velSet = new SortedSet<int>();
+                foreach (var p in kv.Value) velSet.Add(p.vel);
+                int[] vels = new int[velSet.Count];
+                velSet.CopyTo(vels);
+                var band = new Dictionary<int, (int lo, int hi)>();
+                for (int i = 0; i < vels.Length; i++)
+                {
+                    int lo = i == 0 ? 1 : (int)((long)127 * i / vels.Length) + 1;
+                    int hi = i == vels.Length - 1 ? 127 : (int)((long)127 * (i + 1) / vels.Length);
+                    band[vels[i]] = (lo, hi);
+                }
+                foreach (var p in kv.Value)
+                {
+                    var key = (root, p.vel);
+                    if (!bySlot.TryGetValue(key, out SampleSlot? slot))
+                    {
+                        (int lo, int hi) = band[p.vel];
+                        slot = new SampleSlot { RootPitch = root, LoKey = root, HiKey = root, LoVel = lo, HiVel = hi, Priority = priority };
+                        bySlot[key] = slot;
+                    }
+                    slot.Takes.Add(new SampleTake { Path = p.path, Loop = loop, Trim = trim });
+                }
+            }
+
+            // Sort takes by path so round-robin order is stable, then widen key ranges to midpoints.
+            var slots = new List<SampleSlot>(bySlot.Values);
+            foreach (SampleSlot s in slots)
+                s.Takes.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
+            AssignKeyRanges(slots);
+            slots.Sort((a, b) => a.RootPitch != b.RootPitch ? a.RootPitch.CompareTo(b.RootPitch) : a.LoVel.CompareTo(b.LoVel));
+            return slots.ToArray();
+        }
+
+        private static void AssignKeyRanges(List<SampleSlot> slots)
+        {
+            // Distinct roots across all velocity layers, sorted; each root owns the interval to the
+            // midpoints of its neighbours. The outermost roots extend to the MIDI bounds.
+            var roots = new SortedSet<int>();
+            foreach (SampleSlot s in slots) roots.Add(s.RootPitch);
+            int[] r = new int[roots.Count];
+            roots.CopyTo(r);
+            var range = new Dictionary<int, (int lo, int hi)>();
+            for (int i = 0; i < r.Length; i++)
+            {
+                int lo = i == 0 ? 0 : (r[i - 1] + r[i]) / 2 + 1;
+                int hi = i == r.Length - 1 ? 127 : (r[i] + r[i + 1]) / 2;
+                range[r[i]] = (lo, hi);
+            }
+            foreach (SampleSlot s in slots)
+            {
+                (int lo, int hi) = range[s.RootPitch];
+                s.LoKey = lo;
+                s.HiKey = hi;
+            }
+        }
+
+        // ---- minimal SFZ reader ----
+
+        private static SampleSlot[] FromSfz(string sfzPath, bool loop, float trim)
+        {
+            string text = File.ReadAllText(sfzPath);
+            string dir = Path.GetDirectoryName(sfzPath) ?? "";
+            var regions = ParseSfzRegions(text);
+            // When a mapping offers both pedal-up and pedal-down takes (Piano in 162), use the
+            // pedal-down (undamped, long) ones: the house damper fade damps non-pedaled notes, and
+            // pedaled notes ring their full length. A mapping without pedal CCs (Salamander) is used as-is.
+            bool hasPedalOn = false;
+            foreach (var r in regions) if (r.LoCC64 >= 64) { hasPedalOn = true; break; }
+            var slots = new List<SampleSlot>();
+            // Group regions by (root, vel band) so seq_position / lorand alternates become takes.
+            var bySlot = new Dictionary<(int, int, int), SampleSlot>();
+            foreach (var reg in regions)
+            {
+                if (reg.Sample == null) continue;
+                if (reg.Trigger == "release" || reg.Trigger == "release_key") continue;
+                if (hasPedalOn && reg.LoCC64 < 64) continue;
+                if (reg.LoKey < 0 || reg.HiKey < 0) continue;
+                int root = reg.PitchKeycenter >= 0 ? reg.PitchKeycenter : (reg.LoKey + reg.HiKey) / 2;
+                string path = ResolveSample(dir, reg.Sample);
+                if (!File.Exists(path)) continue;
+                var key = (root, reg.LoVel, reg.HiVel);
+                if (!bySlot.TryGetValue(key, out SampleSlot? slot))
+                {
+                    slot = new SampleSlot
+                    {
+                        RootPitch = root,
+                        LoKey = reg.LoKey,
+                        HiKey = reg.HiKey,
+                        LoVel = reg.LoVel < 0 ? 1 : reg.LoVel,
+                        HiVel = reg.HiVel < 0 ? 127 : reg.HiVel,
+                    };
+                    bySlot[key] = slot;
+                }
+                slot.Takes.Add(new SampleTake
+                {
+                    Path = path,
+                    Loop = loop || reg.LoopMode == "loop_continuous",
+                    Trim = trim * DbToLinear(reg.Volume),
+                });
+            }
+            foreach (SampleSlot s in bySlot.Values)
+            {
+                s.Takes.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
+                slots.Add(s);
+            }
+            slots.Sort((a, b) => a.RootPitch != b.RootPitch ? a.RootPitch.CompareTo(b.RootPitch) : a.LoVel.CompareTo(b.LoVel));
+            return slots.ToArray();
+        }
+
+        private sealed class SfzRegion
+        {
+            public string? Sample;
+            public int LoKey = -1, HiKey = -1, PitchKeycenter = -1;
+            public int LoVel = -1, HiVel = -1;
+            public float Volume;
+            public string? LoopMode, Trigger;
+            public int LoCC64 = -1, HiCC64 = -1;
+        }
+
+        private static List<SfzRegion> ParseSfzRegions(string text)
+        {
+            var regions = new List<SfzRegion>();
+            var groupDefaults = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            SfzRegion? current = null;
+            bool inGroup = false;
+            // Tokenize: headers <...> and opcode words, ignoring // comments.
+            int i = 0;
+            var tokens = new List<string>();
+            while (i < text.Length)
+            {
+                char c = text[i];
+                if (c == '/' && i + 1 < text.Length && text[i + 1] == '/')
+                {
+                    while (i < text.Length && text[i] != '\n') i++;
+                    continue;
+                }
+                if (c == '<')
+                {
+                    int end = text.IndexOf('>', i);
+                    if (end < 0) break;
+                    tokens.Add(text.Substring(i, end - i + 1));
+                    i = end + 1;
+                    continue;
+                }
+                if (char.IsWhiteSpace(c)) { i++; continue; }
+                int start = i;
+                // A sample path is the rest of the line and may contain spaces ("Piano in 162
+                // Samples\..."); every other opcode value is a single whitespace-free word.
+                if (AtOpcode(text, i, "sample="))
+                {
+                    while (i < text.Length && text[i] != '\n') i++;
+                    tokens.Add(text.Substring(start, i - start).TrimEnd('\r', ' ', '\t'));
+                    continue;
+                }
+                while (i < text.Length && !char.IsWhiteSpace(text[i]) && text[i] != '<') i++;
+                tokens.Add(text.Substring(start, i - start));
+            }
+            foreach (string tok in tokens)
+            {
+                if (tok == "<group>")
+                {
+                    groupDefaults.Clear();
+                    inGroup = true;
+                    current = null;
+                    continue;
+                }
+                if (tok == "<region>")
+                {
+                    current = new SfzRegion();
+                    foreach (var kv in groupDefaults) ApplyOpcode(current, kv.Key, kv.Value);
+                    regions.Add(current);
+                    inGroup = false;
+                    continue;
+                }
+                if (tok.StartsWith("<", StringComparison.Ordinal)) { inGroup = false; current = null; continue; }
+                int eq = tok.IndexOf('=');
+                if (eq <= 0) continue;
+                string op = tok.Substring(0, eq);
+                string val = tok.Substring(eq + 1);
+                if (inGroup) groupDefaults[op] = val;
+                else if (current != null) ApplyOpcode(current, op, val);
+            }
+            return regions;
+        }
+
+        private static void ApplyOpcode(SfzRegion r, string op, string val)
+        {
+            switch (op.ToLowerInvariant())
+            {
+                case "sample": r.Sample = val; break;
+                case "lokey": r.LoKey = NoteOrInt(val); break;
+                case "hikey": r.HiKey = NoteOrInt(val); break;
+                case "key": r.LoKey = r.HiKey = NoteOrInt(val); break;
+                case "pitch_keycenter": r.PitchKeycenter = NoteOrInt(val); break;
+                case "lovel": r.LoVel = Int(val); break;
+                case "hivel": r.HiVel = Int(val); break;
+                case "volume": r.Volume = Float(val); break;
+                case "loop_mode": r.LoopMode = val; break;
+                case "trigger": r.Trigger = val; break;
+                case "locc64": r.LoCC64 = Int(val); break;
+                case "hicc64": r.HiCC64 = Int(val); break;
+            }
+        }
+
+        private static string ResolveSample(string dir, string sample)
+        {
+            string rel = sample.Replace('\\', '/');
+            // The fetch step converts FLAC sources to WAV siblings; the engine decodes WAV only.
+            if (rel.EndsWith(".flac", StringComparison.OrdinalIgnoreCase))
+                rel = rel.Substring(0, rel.Length - 5) + ".wav";
+            return Path.GetFullPath(Path.Combine(dir, rel));
+        }
+
+        // ---- name parsing helpers ----
+
+        private static readonly Dictionary<string, int> StepSemitone = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "C", 0 }, { "D", 2 }, { "E", 4 }, { "F", 5 }, { "G", 7 }, { "A", 9 }, { "B", 11 },
+        };
+
+        /// <summary>Finds a note name like C4, D#1, A#-1, Bb3 inside a file name and returns its MIDI number.</summary>
+        private static int ParseNote(string name)
+        {
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (!StepSemitone.ContainsKey(c.ToString())) continue;
+                // A note token must be delimited (start, '_', '-', space) so "Sus" doesn't match S.
+                if (i > 0)
+                {
+                    char p = name[i - 1];
+                    if (p != '_' && p != '-' && p != ' ' && p != '.') continue;
+                }
+                int j = i + 1;
+                int alter = 0;
+                if (j < name.Length && (name[j] == '#' || name[j] == 'b'))
+                {
+                    alter = name[j] == '#' ? 1 : -1;
+                    j++;
+                }
+                int k = j;
+                bool neg = false;
+                if (k < name.Length && name[k] == '-') { neg = true; k++; }
+                int digits = k;
+                while (k < name.Length && name[k] >= '0' && name[k] <= '9') k++;
+                if (k == digits) continue;
+                int octave = int.Parse(name.Substring(digits, k - digits), CultureInfo.InvariantCulture);
+                if (neg) octave = -octave;
+                int midi = (octave + 1) * 12 + StepSemitone[c.ToString()] + alter;
+                if (midi < 0 || midi > 127) continue;
+                return midi;
+            }
+            return -1;
+        }
+
+        private static int ParseVel(string name, string[]? dynOrder, out bool isDyn)
+        {
+            isDyn = false;
+            // vlN or vN
+            int idx = name.IndexOf("_vl", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0) return DigitsAfter(name, idx + 3);
+            idx = name.IndexOf("_v", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                int v = DigitsAfter(name, idx + 2);
+                if (v > 0) return v;
+            }
+            if (dynOrder != null)
+            {
+                for (int d = 0; d < dynOrder.Length; d++)
+                {
+                    if (name.IndexOf("_" + dynOrder[d] + "_", StringComparison.OrdinalIgnoreCase) >= 0
+                        || name.EndsWith("_" + dynOrder[d], StringComparison.OrdinalIgnoreCase))
+                    {
+                        isDyn = true;
+                        return d + 1;
+                    }
+                }
+            }
+            return 1;
+        }
+
+        private static int ParseRr(string name)
+        {
+            int idx = name.IndexOf("_rr", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0) return Math.Max(1, DigitsAfter(name, idx + 3));
+            return 1;
+        }
+
+        private static int DigitsAfter(string s, int at)
+        {
+            int k = at;
+            while (k < s.Length && s[k] >= '0' && s[k] <= '9') k++;
+            if (k == at) return 0;
+            return int.Parse(s.Substring(at, k - at), CultureInfo.InvariantCulture);
+        }
+
+        private static int NoteOrInt(string val)
+        {
+            if (int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n)) return n;
+            return ParseNote(val);
+        }
+
+        private static int Int(string val) => int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ? n : 0;
+        private static float Float(string val) => float.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out float f) ? f : 0f;
+        private static float DbToLinear(float db) => db == 0 ? 1f : (float)Math.Pow(10.0, db / 20.0);
+
+        private static bool AtOpcode(string text, int at, string op)
+        {
+            if (at + op.Length > text.Length) return false;
+            return string.Compare(text, at, op, 0, op.Length, StringComparison.OrdinalIgnoreCase) == 0;
+        }
+    }
+}

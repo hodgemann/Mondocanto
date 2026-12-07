@@ -9,13 +9,16 @@ namespace Mondocanto
     /// Which sound a performance renders. <see cref="House"/> is the shipped additive voice and is
     /// the default, so every existing render is unchanged. <see cref="Rich"/> is an opt-in richer
     /// reading of the same four timbres — more partials, unison beating, struck/bowed/breath noise
-    /// and body resonance — plus a hall reverb on the bus. It changes only the tone, never the
-    /// note times, and stays deterministic for a given seed, score and plan.
+    /// and body resonance — plus a hall reverb on the bus. <see cref="Sampled"/> plays real recorded
+    /// instrument samples for the four timbres (velocity layers, round-robins, sustain looping),
+    /// honouring the same note times, gestures and expression. Both opt-in sounds change only the
+    /// tone, never the note times, and stay deterministic for a given seed, score and plan.
     /// </summary>
     public enum Sound
     {
         House = 0,
         Rich = 1,
+        Sampled = 2,
     }
 
     /// <summary>
@@ -61,7 +64,8 @@ namespace Mondocanto
 
         /// <summary>
         /// Adds one note as above, choosing the sound. <see cref="Sound.House"/> renders exactly as
-        /// the overloads without a sound; <see cref="Sound.Rich"/> is the opt-in richer tone.
+        /// the overloads without a sound; <see cref="Sound.Rich"/> is the opt-in richer tone;
+        /// <see cref="Sound.Sampled"/> plays recorded samples.
         /// </summary>
         public static void Add(Timbre timbre, int pitch, int velocity, long start, long end, int sampleRate,
             long cursor, int frames, float[]? dst, int offset, long decayEnd, long breathPerMille, Sound sound)
@@ -69,6 +73,21 @@ namespace Mondocanto
             if (velocity <= 0 || sampleRate <= 0 || dst == null || frames <= 0) return;
             if (offset < 0 || frames > dst.Length - offset)
                 throw new ArgumentOutOfRangeException(nameof(offset), "Output slice is outside the destination buffer.");
+            if (sound == Sound.Sampled)
+            {
+                var note = new ScheduledNote
+                {
+                    Timbre = timbre,
+                    Pitch = pitch,
+                    Velocity = velocity,
+                    StartSample = start,
+                    EndSample = end,
+                    DecayEndSample = decayEnd,
+                    BreathPerMille = breathPerMille,
+                };
+                AddSampled(note, sampleRate, cursor, frames, dst, offset);
+                return;
+            }
             long from = cursor;
             long to = cursor > long.MaxValue - frames ? long.MaxValue : cursor + frames;
             long overlapStart = from > start ? from : start;
@@ -107,10 +126,16 @@ namespace Mondocanto
 
         /// <summary>
         /// Adds one scheduled note, choosing the sound. <see cref="Sound.House"/> renders exactly as
-        /// the overload without a sound; <see cref="Sound.Rich"/> is the opt-in richer tone.
+        /// the overload without a sound; <see cref="Sound.Rich"/> is the opt-in richer tone;
+        /// <see cref="Sound.Sampled"/> plays recorded samples, joined or not.
         /// </summary>
         public static void Add(in ScheduledNote note, int sampleRate, long cursor, int frames, float[]? dst, int offset, Sound sound)
         {
+            if (sound == Sound.Sampled)
+            {
+                AddSampled(note, sampleRate, cursor, frames, dst, offset);
+                return;
+            }
             if (!IsJoined(note))
             {
                 Add(note.Timbre, note.Pitch, note.Velocity, note.StartSample, note.EndSample, sampleRate,
@@ -140,6 +165,43 @@ namespace Mondocanto
                 double wave = sound == Sound.Rich
                     ? RichShaped(note.Timbre, freq, t, dur, decay, note.BreathPerMille, release, note.Velocity, note.Pitch, note.StartSample, sample - start, sampleRate)
                     : Shaped(note.Timbre, freq, t, dur, decay, note.BreathPerMille, release);
+                dst[offset + (int)(sample - from)] += (float)(gain * wave);
+            }
+        }
+
+        /// <summary>
+        /// Renders a scheduled note from recorded samples. The note times, release fade and any join
+        /// splice are the house ones, so pedal, articulation and gesture timing are unchanged; only
+        /// the tone comes from the samples. A joined note keeps its attacked shape and continues the
+        /// release from the splice, exactly as the additive voices do.
+        /// </summary>
+        private static void AddSampled(in ScheduledNote note, int sampleRate, long cursor, int frames, float[]? dst, int offset)
+        {
+            if (note.Velocity <= 0 || sampleRate <= 0 || dst == null || frames <= 0) return;
+            if (offset < 0 || frames > dst.Length - offset)
+                throw new ArgumentOutOfRangeException(nameof(offset), "Output slice is outside the destination buffer.");
+            long start = note.StartSample;
+            long end = note.EndSample;
+            long from = cursor;
+            long to = cursor > long.MaxValue - frames ? long.MaxValue : cursor + frames;
+            long overlapStart = from > start ? from : start;
+            long overlapEnd = to < end ? to : end;
+            if (overlapEnd <= overlapStart) return;
+            bool joined = IsJoined(note);
+            double dur = joined ? ShapeSeconds(note, sampleRate) : ((double)end - (double)start) / sampleRate;
+            if (dur <= 0) dur = 1.0 / sampleRate;
+            long ring = note.DecayEndSample < 0 ? (joined ? note.ShapeEndSample : end) : note.DecayEndSample;
+            double decay = ((double)ring - (double)start) / sampleRate;
+            if (decay < dur) decay = dur;
+            double gain = note.Velocity / 127.0 * HouseStyle.VoiceGain;
+            for (long sample = overlapStart; sample < overlapEnd; sample++)
+            {
+                double t = ((double)sample - (double)start) / sampleRate;
+                double release = joined
+                    ? JoinedRelease(note, sampleRate, sample, t, dur)
+                    : ReleaseEnvelope(t, dur, MaxFade(note.Timbre));
+                double wave = SampledVoice.Wave(note.Timbre, note.Articulation, note.Pitch, note.Velocity,
+                    start, t, dur, decay, release, sampleRate);
                 dst[offset + (int)(sample - from)] += (float)(gain * wave);
             }
         }

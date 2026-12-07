@@ -36,7 +36,7 @@ internal static class Program
 
     internal static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        const string usage = "mondocanto render --out file.wav [--score file.mid] [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride|strings] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|bowing|all|none] [--sound house|rich] [--change BAR:LEVEL ...]";
+        const string usage = "mondocanto render --out file.wav [--score file.mid] [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride|strings] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|bowing|all|none] [--sound house|rich|sampled] [--change BAR:LEVEL ...]";
         if (args.Length == 0)
         {
             stderr.WriteLine(usage);
@@ -104,7 +104,8 @@ internal static class Program
                 string name = args[++i].Trim().ToLowerInvariant();
                 if (name == "house") sound = Sound.House;
                 else if (name == "rich") sound = Sound.Rich;
-                else throw new ArgumentException("unknown sound '" + name + "'; choose house or rich");
+                else if (name == "sampled") sound = Sound.Sampled;
+                else throw new ArgumentException("unknown sound '" + name + "'; choose house, rich or sampled");
             }
             else if (opt == "--change")
             {
@@ -121,6 +122,11 @@ internal static class Program
         var plan = new PerformancePlan(seed, level, expression, rate);
         plan.Gestures = gestures;
         plan.Sound = sound;
+        if (sound == Sound.Sampled && !SampledVoice.Available)
+        {
+            stderr.WriteLine("samples: no sample library found — run scripts/fetch-samples.sh (or set MONDOCANTO_SAMPLES to a samples directory)");
+            return 1;
+        }
         var rotation = new Rotation();
         if (scorePath != null)
         {
@@ -206,10 +212,10 @@ internal static class Program
                 if (cueBar > begun)
                     stderr.WriteLine("notice: --change " + cueBar + ":" + cueLevel + ": the render ends before bar " + cueBar);
         }
-        // A one-pass rich export holds at the score end and mixes silence so the hall decays into
-        // it instead of being cut off mid-tail. Continuous (--seconds) playback carries the hall
-        // across pieces. The house sound is unaffected.
-        if (sound == Sound.Rich && seconds == 0)
+        // A one-pass rich or sampled export holds at the score end and mixes silence so the hall
+        // decays into it instead of being cut off mid-tail. Continuous (--seconds) playback carries
+        // the hall across pieces. The house sound is unaffected.
+        if ((sound == Sound.Rich || sound == Sound.Sampled) && seconds == 0)
         {
             conductor.HoldAtPieceEnd = true;
             long tail = 2L * rate;

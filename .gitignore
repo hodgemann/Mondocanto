@@ -4,3 +4,5 @@ artifacts/
 .vs/
 *.user
 *.wav
+samples/
+.qwen/

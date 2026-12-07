@@ -69,6 +69,8 @@ namespace Mondocanto
         public int Pitch;
         public int Velocity;
         public Timbre Timbre;
+        /// <summary>The written articulation, carried to the renderer.</summary>
+        public Articulation Articulation;
         public long Tick;
         public long StartSample;
         public long EndSample;
@@ -502,6 +504,7 @@ namespace Mondocanto
                         Pitch = note.Pitch,
                         Velocity = note.Velocity,
                         Timbre = note.Timbre,
+                        Articulation = notes[note.Index].Articulation,
                         Tick = note.Start,
                         StartSample = startSample,
                         EndSample = endSample,
