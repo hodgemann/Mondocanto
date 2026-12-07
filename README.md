@@ -1,4 +1,4 @@
-# Mondocanto 0.9.0
+# Mondocanto 0.10.0
 
 One performer for a written score.
 
@@ -94,25 +94,31 @@ rolls its chords.
 
 ## Reading a score
 
-`--score file.mid` reads an external score through the score reader and plays it instead of
-the house repertoire:
+`--score file` reads an external score through the score reader and plays it instead of
+the house repertoire. MIDI (`.mid`/`.midi`) and MusicXML (`.musicxml`/`.xml`, uncompressed,
+and `.mxl`, compressed) are read:
 
 ```bash
 dotnet run --project src/Mondocanto.Cli -- render --out ode.wav --score listening/ode-to-joy.mid
 dotnet run --project src/Mondocanto.Cli -- render --out ode-page.wav --score listening/ode-to-joy.mid --expression 0
+dotnet run --project src/Mondocanto.Cli -- render --out ode-xml.wav --score listening/ode-to-joy.musicxml
+dotnet run --project src/Mondocanto.Cli -- render --out ode-xml-page.wav --score listening/ode-to-joy.musicxml --expression 0
 ```
 
-`listening/ode-to-joy.mid` ships with Mondocanto: the melody of Beethoven's Ode to Joy
-(public domain), hand-written as a one-channel MIDI file. Every other option works on a
-loaded score: `--expression 0` plays the page, `--seconds` loops it, `--change` moves the
-intensity at its bar lines, and the technique notices print as for the house pieces.
-`--score` overrides `--piece`.
+`listening/ode-to-joy.mid` and `listening/ode-to-joy.musicxml` ship with Mondocanto: the same
+melody of Beethoven's Ode to Joy (public domain), hand-written once as a one-channel MIDI
+file and once as MusicXML. At `--expression 0` the two render byte-identically; the MusicXML
+also writes a slur over each four-bar phrase, so at higher expression it breathes and shapes
+where the MIDI has nothing to shape. Every other option works on a loaded score:
+`--expression 0` plays the page, `--seconds` loops it, `--change` moves the intensity at its
+bar lines, and the technique notices print as for the house pieces. `--score` overrides
+`--piece`.
 
 The reader is a seam, not a MIDI corner. `IScoreReader` reads one format onto the same
-`Score`; the static `ScoreReader` facade chooses the reader by the file's magic bytes (and a
-`.mid`/`.midi` extension) and names the score after the file. `MidiScoreReader` is the first
-implementation; a MusicXML reader plugs in beside it. The MIDI byte parser is separate from
-the events-to-score mapping, and the mapping conventions every format shares live in
+`Score`; the static `ScoreReader` facade chooses the reader by the file's magic bytes (and,
+for a named path, its extension) and names the score after the file. `MidiScoreReader` and
+`MusicXmlScoreReader` both plug in here. Each format's parser is separate from its
+events-to-score mapping, and the mapping conventions every format shares live in
 `ScoreMapping`: the General MIDI program map onto the four house timbres, written tempo as
 per-mille spans, and sustain as pedal windows.
 
@@ -142,16 +148,53 @@ What MIDI reads as:
   wherever the controller is written — a separate controller track still pedals the staves
   of its channel. A pedal still down at the end rings one tick past the written length, so
   the last release is covered. Sustain on a non-piano voice is reported, not mapped.
-- **Phrases.** MIDI carries none, so a loaded score has no phrase marks: rubato and breath
-  have nothing to shape until a format that writes phrases arrives.
+- **Phrases.** MIDI carries none, so a MIDI-loaded score has no phrase marks: rubato and
+  breath have nothing to shape. MusicXML writes them (below).
 
-Malformed or truncated input is reported as diagnostics (`midi:` lines on standard error),
-never thrown: a damaged track keeps the notes read before the damage, the other tracks are
-still read, and a header declaring more tracks than the file holds is reported. A playable
-file still renders; a score the performer refuses — SMPTE time, zero divisions — or a score
-with no notes to play exits non-zero and writes nothing. There is no reader-side cap on
-tracks, notes, tempo or length; the only bound is the engine's tick-array limit. An existing
-WAV file is still left untouched.
+What MusicXML reads as — the notation MIDI cannot carry:
+
+- **Time.** Each part's `<divisions>` are normalized to one ticks-per-quarter for the whole
+  score (the least common multiple, so every duration converts exactly; if that overflows it
+  rounds to the largest divisions and reports it). `<backup>` and `<forward>` move the
+  cursor; rests advance it. The written length is the last note's end.
+- **Voices.** One voice per part, or one per part-and-`<voice>` where a part splits. The
+  timbre comes from the part's `<midi-instrument>` through the General MIDI map (the
+  percussion channel reads as bells); without one the voice is piano. Every voice enters at
+  level 0 with priority 0 and an automatic hand.
+- **Notes.** `<pitch>` (step/alter/octave) maps to a MIDI number, `<duration>` to ticks, and
+  `<velocity>` to a MIDI velocity (80 without one). `<tie>` merges tied notes into one;
+  `<chord>` shares an onset; grace and unpitched notes are skipped with a diagnostic. A pitch
+  outside 0–127 is reported and skipped.
+- **Articulation.** Staccato, accent and tenuto read as written; a note under a `<slur>` is
+  legato unless it names its own articulation. This is what lets the string section's bow
+  slur and the tenuto lean on an external score.
+- **Phrases and dynamics.** A `<slur>` span becomes a phrase mark — the span rubato eases and
+  strings/horn breathe over. `<dynamics>` (ppp…fff) become flat phrase-dynamic spans and
+  `<wedge>` hairpins become ramps between the written levels; a sforzando accents the note on
+  its attack. Dynamics are parts per thousand of the written velocity, the page at every
+  expression. A slur and the dynamics written under it merge into one phrase, so the written
+  level always sounds and the slur still gives rubato and breath their span.
+- **Tempo and meter.** `<sound tempo>` and `<metronome>` are the written tempo (120 without
+  one); later changes become flat per-mille tempo marks through `ScoreMapping`, the last
+  span covering a pedal ring. The first `<time>` numerator is the meter (4 without one).
+- **Pedal.** `<pedal type="start/stop/change">` maps through the shared sustain windows for
+  piano voices only; a pedal still down at the end rings one tick past the written length.
+  Pedal on a non-piano voice is reported, not mapped.
+
+Reading limits, not engine changes: a transposing part's `<transpose>` is not applied yet, so
+it reads at written pitch; phrase marks are score-wide (the engine's model), so dynamics in
+simultaneous parts follow the one phrase winner at a tick rather than each part independently;
+and bar lines use the time signature's numerator as quarters per bar, so a compound meter such
+as 6/8 bars at the numerator. A measure's cursor snaps to its bar line, so a short last voice
+does not pull the next downbeat early.
+
+Malformed or truncated input is reported as diagnostics (`midi:` or `musicxml:` lines on
+standard error), never thrown: a damaged track or part keeps the notes read before the
+damage, the other tracks/parts are still read, and a header declaring more tracks than the
+file holds is reported. A playable file still renders; a score the performer refuses —
+SMPTE time, zero divisions — or a score with no notes to play exits non-zero and writes
+nothing. There is no reader-side cap on tracks, parts, notes, tempo or length; the only bound
+is the engine's tick-array limit. An existing WAV file is still left untouched.
 
 ## Gestures
 
@@ -373,9 +416,9 @@ dotnet test
 
 | Path | Contents |
 | --- | --- |
-| `src/Mondocanto` | score, performer, hands, bowing, technique notices, conductor, synthesizer, WAV writer, repertoire, score readers (MIDI) |
+| `src/Mondocanto` | score, performer, hands, bowing, technique notices, conductor, synthesizer, WAV writer, repertoire, score readers (MIDI and MusicXML) |
 | `src/Mondocanto.Cli` | `mondocanto render` |
-| `tests/Mondocanto.Tests` | performer, conductor, synthesizer, hands, bowing, instrument, WAV and MIDI reader tests |
+| `tests/Mondocanto.Tests` | performer, conductor, synthesizer, hands, bowing, instrument, WAV, MIDI and MusicXML reader tests |
 
 ## Licence
 

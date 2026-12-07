@@ -1,0 +1,665 @@
+// Copyright 2026 🪿 MAXIMUM GOOSE LABORATORY
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+
+namespace Mondocanto
+{
+    /// <summary>
+    /// Reads a MusicXML score (uncompressed .musicxml/.xml or compressed .mxl) onto a score. The
+    /// XML layer (<see cref="MusicXmlParser"/>) and the mapping are separate, and the conventions
+    /// every format shares live in <see cref="ScoreMapping"/>, so MusicXML and MIDI read the same
+    /// page the same way.
+    ///
+    /// Each part's divisions are normalized to one ticks-per-quarter for the whole score (the least
+    /// common multiple, so every duration converts exactly). One voice per part, or one per
+    /// part-and-voice where a part splits; the timbre comes from the part's midi-instrument through
+    /// the General MIDI map (piano without one), the percussion channel reads as bells, and every
+    /// voice enters at level 0 with priority 0 and an automatic hand. Notes map pitch, duration and
+    /// velocity; ties merge into one note, chords share an onset, grace and unpitched notes are
+    /// skipped with a diagnostic. Articulations read staccato, accent, tenuto and legato; a note
+    /// under a slur is legato. Slurs become phrase marks — the breath and rubato MIDI could not
+    /// carry — and dynamics and wedges become phrase dynamics. Pedal maps through the shared
+    /// windows, tempo through the shared per-mille spans, and the first time signature's numerator
+    /// is the meter. Malformed input is reported, never thrown; a damaged part keeps what it read.
+    /// </summary>
+    public sealed class MusicXmlScoreReader : IScoreReader
+    {
+        public Score Read(Stream input, IList<string> issues)
+        {
+            if (input == null) throw new ArgumentNullException(nameof(input));
+            if (issues == null) throw new ArgumentNullException(nameof(issues));
+            byte[] bytes;
+            using (var buffer = new MemoryStream())
+            {
+                input.CopyTo(buffer);
+                bytes = buffer.ToArray();
+            }
+            MusicXmlFileData file = MusicXmlParser.Parse(bytes, issues);
+            return Map(file, issues);
+        }
+
+        private sealed class VoiceBuild
+        {
+            public int Number;
+            public string? InstrumentId;
+            public List<ScoreNote> Notes = new List<ScoreNote>();
+            public List<PhraseMark> Slurs = new List<PhraseMark>();
+            public List<(long Tick, int PerMille)> Dynamics = new List<(long Tick, int PerMille)>();
+            public List<(long Tick, string Type)> Wedges = new List<(long Tick, string Type)>();
+            public List<(long Tick, bool Down)> Pedal = new List<(long Tick, bool Down)>();
+            public Dictionary<int, ScoreNote> OpenTies = new Dictionary<int, ScoreNote>();
+            public Dictionary<string, long> SlurStart = new Dictionary<string, long>(StringComparer.Ordinal);
+            public HashSet<string> OpenSlurs = new HashSet<string>(StringComparer.Ordinal);
+            public long End;
+        }
+
+        private sealed class PartBuild
+        {
+            public string Id = "";
+            public MusicXmlPartInfo? Info;
+            public Dictionary<int, VoiceBuild> Voices = new Dictionary<int, VoiceBuild>();
+            public List<(long Tick, MusicXmlDirectionEvent Dir)> Directions = new List<(long Tick, MusicXmlDirectionEvent Dir)>();
+        }
+
+        private static Score Map(MusicXmlFileData file, IList<string> issues)
+        {
+            var score = new Score { Id = "musicxml", BeatsPerBar = 4, TempoBpm = 120, Title = file.Title };
+            int target = TargetDivisions(file, issues);
+            var tempoEvents = new List<(long Tick, int Part, int Index, int Bpm)>();
+            bool meterFound = false;
+            var parts = new List<PartBuild>();
+
+            for (int p = 0; p < file.Parts.Count; p++)
+            {
+                MusicXmlPartData part = file.Parts[p];
+                var build = new PartBuild
+                {
+                    Id = string.IsNullOrWhiteSpace(part.Id) ? "P" + (p + 1) : part.Id,
+                    Info = file.PartInfos.FirstOrDefault(i => i.Id == part.Id),
+                };
+                parts.Add(build);
+                WalkPart(part, build, target, tempoEvents, p, ref meterFound, score, issues);
+            }
+
+            // One voice per part-and-voice that carries notes, in part order then voice number.
+            var voices = new List<Voice>();
+            var noteList = new List<ScoreNote>();
+            var ordered = new List<(PartBuild Part, VoiceBuild Voice)>();
+            long lengthTicks = 0;
+            var usedIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (PartBuild part in parts)
+            {
+                bool single = part.Voices.Values.Count(v => v.Notes.Count > 0) == 1;
+                foreach (VoiceBuild vb in part.Voices.Values.OrderBy(v => v.Number))
+                {
+                    if (vb.Notes.Count == 0) continue;
+                    int index = voices.Count;
+                    string id = single ? part.Id : part.Id + "-v" + vb.Number;
+                    string uniqueId = id;
+                    for (int suffix = 2; usedIds.Contains(uniqueId); suffix++) uniqueId = id + "-" + suffix;
+                    usedIds.Add(uniqueId);
+                    voices.Add(new Voice { Id = uniqueId, Timbre = TimbreOf(part.Info, vb), EnterAtLevel = 0, Priority = 0, Hand = PianoHand.Auto });
+                    ordered.Add((part, vb));
+                    vb.Notes.Sort(delegate (ScoreNote a, ScoreNote b)
+                    {
+                        int cmp = a.Start.CompareTo(b.Start);
+                        return cmp != 0 ? cmp : a.Pitch.CompareTo(b.Pitch);
+                    });
+                    foreach (ScoreNote note in vb.Notes)
+                    {
+                        note.Voice = index;
+                        noteList.Add(note);
+                        if (note.Start + note.Duration > lengthTicks) lengthTicks = note.Start + note.Duration;
+                    }
+                }
+            }
+
+            // Distribute each part's dynamics, wedges and pedal to the voices they name (all when none).
+            foreach ((PartBuild part, VoiceBuild vb) in ordered)
+            {
+                foreach ((long tick, MusicXmlDirectionEvent dir) in part.Directions)
+                {
+                    if (dir.Voice > 0 && dir.Voice != vb.Number) continue;
+                    foreach (MusicXmlDirectionType type in dir.Types)
+                    {
+                        if (type.Kind == "dynamics")
+                        {
+                            if (DynamicPerMille(type.Name, out int perMille)) vb.Dynamics.Add((tick, perMille));
+                            else if (IsAccentDynamic(type.Name)) ApplyAccent(vb, tick);
+                        }
+                        else if (type.Kind == "wedge") vb.Wedges.Add((tick, type.Name));
+                        else if (type.Kind == "pedal")
+                        {
+                            if (type.Name == "start") vb.Pedal.Add((tick, true));
+                            else if (type.Name == "stop") vb.Pedal.Add((tick, false));
+                            else if (type.Name == "change") { vb.Pedal.Add((tick, false)); vb.Pedal.Add((tick, true)); }
+                        }
+                    }
+                }
+            }
+
+            // Phrase marks: the dynamics contour and the slur spans merged into one partition per
+            // voice, so a slur never erases the level written under it.
+            var phrases = new List<PhraseMark>();
+            foreach ((PartBuild part, VoiceBuild vb) in ordered)
+                AddVoicePhrases(part.Id, vb, phrases, issues);
+
+            // Pedal windows for each piano voice; sustain on a non-piano voice is reported.
+            var pedals = new List<PedalMark>();
+            for (int v = 0; v < ordered.Count; v++)
+            {
+                VoiceBuild vb = ordered[v].Voice;
+                if (vb.Pedal.Count == 0) continue;
+                if (voices[v].Timbre == Timbre.Piano)
+                    pedals.AddRange(ScoreMapping.PedalWindows(vb.Pedal.OrderBy(p => p.Tick).ToList(), v, lengthTicks));
+                else
+                    issues.Add("musicxml: pedal on voice '" + voices[v].Id + "' is not read: only piano voices pedal");
+            }
+
+            // Tempo across every part in tick order, the last at a shared tick winning.
+            tempoEvents.Sort(delegate ((long Tick, int Part, int Index, int Bpm) a, (long Tick, int Part, int Index, int Bpm) b)
+            {
+                int cmp = a.Tick.CompareTo(b.Tick);
+                if (cmp != 0) return cmp;
+                cmp = a.Part.CompareTo(b.Part);
+                if (cmp != 0) return cmp;
+                return a.Index.CompareTo(b.Index);
+            });
+            var tempos = new List<(long Tick, int Bpm)>();
+            foreach ((long tick, int _, int _, int bpm) in tempoEvents)
+            {
+                if (tempos.Count > 0 && tempos[tempos.Count - 1].Tick == tick) tempos[tempos.Count - 1] = (tick, bpm);
+                else tempos.Add((tick, bpm));
+            }
+            if (tempos.Count > 0) score.TempoBpm = tempos[0].Bpm;
+            long soundingEnd = lengthTicks;
+            foreach (PedalMark pedal in pedals)
+                if (pedal.End > soundingEnd) soundingEnd = pedal.End;
+            score.TempoMarks = ScoreMapping.TempoMarks(tempos, soundingEnd, issues);
+
+            score.Divisions = target;
+            score.Voices = voices.ToArray();
+            score.Notes = noteList.ToArray();
+            score.Phrases = phrases.ToArray();
+            score.Pedals = pedals.ToArray();
+            score.LengthTicks = lengthTicks;
+            if (noteList.Count == 0) issues.Add("musicxml: no notes found in the score");
+            return score;
+        }
+
+        private static void WalkPart(MusicXmlPartData part, PartBuild build, int target,
+            List<(long Tick, int Part, int Index, int Bpm)> tempoEvents, int partIndex,
+            ref bool meterFound, Score score, IList<string> issues)
+        {
+            int currentDiv = 0;
+            bool declaredDivisions = false;
+            long cursor = 0;
+            long chordOnset = 0;
+            int eventIndex = 0;
+            int currentBeats = 4, currentBeatType = 4;
+            long measureStart = 0;
+            bool inMeasure = false;
+
+            // Durations are decimal in MusicXML; convert to whole ticks, rounding when the part's
+            // divisions do not divide the score's exactly.
+            long Convert(double raw, int partDiv)
+            {
+                if (raw == 0) return 0;
+                if (partDiv <= 0) partDiv = 1;
+                double scaled = target % partDiv == 0 ? raw * (target / partDiv) : raw * target / partDiv;
+                double rounded = Math.Round(scaled, MidpointRounding.AwayFromZero);
+                if (rounded > long.MaxValue || rounded < long.MinValue)
+                {
+                    issues.Add("musicxml: part '" + build.Id + "' has a duration that overflows 64-bit ticks");
+                    return 0;
+                }
+                return (long)rounded;
+            }
+
+            long MeasureWidth()
+            {
+                if (currentDiv <= 0 || currentBeatType <= 0 || currentBeats <= 0) return 0;
+                return (long)currentDiv * 4 * currentBeats / currentBeatType;
+            }
+
+            foreach (MusicXmlEvent ev in part.Events)
+            {
+                int index = eventIndex++;
+                switch (ev)
+                {
+                    case MusicXmlDivisionsEvent d:
+                        if (d.Value > 0) { currentDiv = d.Value; declaredDivisions = true; }
+                        else
+                        {
+                            issues.Add("musicxml: part '" + build.Id + "' declares divisions " + d.Value + "; it must be positive");
+                            if (currentDiv == 0) currentDiv = 1;
+                        }
+                        break;
+                    case MusicXmlTimeEvent t:
+                        if (t.Beats > 0 && t.BeatType > 0) { currentBeats = t.Beats; currentBeatType = t.BeatType; }
+                        if (!meterFound)
+                        {
+                            meterFound = true;
+                            if (t.Beats > 0) score.BeatsPerBar = t.Beats;
+                            else issues.Add("musicxml: part '" + build.Id + "' declares a time signature with a zero numerator");
+                        }
+                        break;
+                    case MusicXmlMeasureEvent _:
+                        // A measure's last voice may leave the cursor short of the bar line; the
+                        // next measure begins on the downbeat, not on the leftover cursor.
+                        if (inMeasure) cursor = Math.Max(cursor, SatAdd(measureStart, MeasureWidth()));
+                        measureStart = cursor;
+                        inMeasure = true;
+                        break;
+                    case MusicXmlBackupEvent b:
+                        cursor -= Convert(b.Duration, currentDiv);
+                        if (cursor < 0) { issues.Add("musicxml: part '" + build.Id + "' backups before the start"); cursor = 0; }
+                        break;
+                    case MusicXmlForwardEvent f:
+                        cursor = SatAdd(cursor, Convert(f.Duration, currentDiv));
+                        break;
+                    case MusicXmlDirectionEvent dir:
+                        long tick = SatAdd(cursor, dir.HasOffset ? Convert(dir.Offset, currentDiv) : 0);
+                        if (tick < 0) tick = 0;
+                        if (dir.HasSoundTempo) AddTempo(tempoEvents, tick, partIndex, index, dir.SoundTempo, build.Id, issues);
+                        bool hasMark = false;
+                        foreach (MusicXmlDirectionType type in dir.Types)
+                        {
+                            // An explicit playback tempo wins over a metronome written beside it.
+                            if (type.Kind == "metronome" && !dir.HasSoundTempo)
+                            {
+                                if (type.MetricModulation)
+                                    issues.Add("musicxml: part '" + build.Id + "' has a metric-modulation metronome; it is not read");
+                                else if (type.HasPerMinute)
+                                {
+                                    double quarters = NoteTypeQuarters(type.BeatUnit) * DotFactor(type.BeatUnitDots);
+                                    if (quarters > 0) AddTempo(tempoEvents, tick, partIndex, index, type.PerMinute * quarters, build.Id, issues);
+                                    else issues.Add("musicxml: part '" + build.Id + "' has a metronome with an unknown beat unit '" + type.BeatUnit + "'");
+                                }
+                            }
+                            else if (type.Kind == "dynamics" || type.Kind == "wedge" || type.Kind == "pedal") hasMark = true;
+                        }
+                        if (hasMark) build.Directions.Add((tick, dir));
+                        break;
+                    case MusicXmlNoteEvent n:
+                        WalkNote(n, build, target, currentDiv, ref cursor, ref chordOnset, Convert, issues);
+                        break;
+                }
+            }
+            if (!declaredDivisions && build.Voices.Values.Any(v => v.Notes.Count > 0))
+                issues.Add("musicxml: part '" + build.Id + "' declares no divisions; reading its durations as quarters");
+        }
+
+        private static void WalkNote(MusicXmlNoteEvent n, PartBuild build, int target, int currentDiv,
+            ref long cursor, ref long chordOnset, Func<double, int, long> convert, IList<string> issues)
+        {
+            if (n.Grace)
+            {
+                issues.Add("musicxml: part '" + build.Id + "' has a grace note; it is skipped");
+                return;
+            }
+            long ticks;
+            if (n.HasDuration && n.Duration > 0) ticks = convert(n.Duration, currentDiv);
+            else if (n.Type != null)
+            {
+                double quarters = NoteTypeQuarters(n.Type) * DotFactor(n.Dots);
+                ticks = quarters > 0 ? (long)Math.Round(quarters * target, MidpointRounding.AwayFromZero) : 0;
+            }
+            else ticks = 0;
+
+            if (n.Rest) { cursor = SatAdd(cursor, ticks); return; }
+            if (n.Unpitched)
+            {
+                issues.Add("musicxml: part '" + build.Id + "' has an unpitched note; it is skipped");
+                cursor = SatAdd(cursor, ticks);
+                return;
+            }
+            if (n.Pitch < 0) { cursor = SatAdd(cursor, ticks); return; }
+            if (n.Pitch > 127)
+            {
+                issues.Add("musicxml: part '" + build.Id + "' has pitch " + n.Pitch + " outside the MIDI range; it is skipped");
+                cursor = SatAdd(cursor, ticks);
+                return;
+            }
+            if (ticks <= 0)
+            {
+                issues.Add("musicxml: part '" + build.Id + "' has a note with no duration; it is skipped");
+                return;
+            }
+
+            int voiceNumber = n.Voice > 0 ? n.Voice : 1;
+            if (!build.Voices.TryGetValue(voiceNumber, out VoiceBuild? vb))
+            {
+                vb = new VoiceBuild { Number = voiceNumber };
+                build.Voices[voiceNumber] = vb;
+            }
+            if (vb.InstrumentId == null && n.InstrumentId != null) vb.InstrumentId = n.InstrumentId;
+
+            long onset;
+            if (n.Chord) onset = chordOnset;
+            else { onset = cursor; chordOnset = cursor; cursor = SatAdd(cursor, ticks); }
+            long end = SatAdd(onset, ticks);
+
+            bool tieStop = n.Ties.Contains("stop");
+            bool tieStart = n.Ties.Contains("start");
+            ScoreNote emitted = null!;
+            // A tie continues only the note it is adjacent to; a rest between breaks it.
+            bool merged = false;
+            if (tieStop && vb.OpenTies.TryGetValue(n.Pitch, out ScoreNote? open))
+            {
+                if (onset == SatAdd(open.Start, open.Duration))
+                {
+                    open.Duration = SatAdd(open.Duration, ticks);
+                    end = SatAdd(open.Start, open.Duration);
+                    emitted = open;
+                    if (tieStart) vb.OpenTies[n.Pitch] = open;
+                    else vb.OpenTies.Remove(n.Pitch);
+                    merged = true;
+                }
+                else
+                {
+                    vb.OpenTies.Remove(n.Pitch);
+                }
+            }
+            if (!merged)
+            {
+                if (tieStop) issues.Add("musicxml: part '" + build.Id + "' has a tie stop that does not continue a sounding note");
+                int velocity = n.Velocity >= 0 ? Math.Max(1, Math.Min(127, n.Velocity)) : 80;
+                emitted = new ScoreNote
+                {
+                    Pitch = n.Pitch,
+                    Start = onset,
+                    Duration = ticks,
+                    Velocity = velocity,
+                    Articulation = ExplicitArticulation(n.Articulations),
+                };
+                vb.Notes.Add(emitted);
+                if (tieStart) vb.OpenTies[n.Pitch] = emitted;
+            }
+
+            bool underSlur = vb.OpenSlurs.Count > 0;
+            foreach (MusicXmlSlur slur in n.Slurs)
+            {
+                if (slur.Type == "start")
+                {
+                    vb.SlurStart[slur.Number] = onset;
+                    vb.OpenSlurs.Add(slur.Number);
+                    underSlur = true;
+                }
+                else if (slur.Type == "stop")
+                {
+                    if (vb.SlurStart.TryGetValue(slur.Number, out long start))
+                    {
+                        if (end > start) vb.Slurs.Add(new PhraseMark { Start = start, End = end });
+                        vb.SlurStart.Remove(slur.Number);
+                    }
+                    else issues.Add("musicxml: part '" + build.Id + "' has a slur stop without a start");
+                    vb.OpenSlurs.Remove(slur.Number);
+                    underSlur = true;
+                }
+                else if (slur.Type == "continue") underSlur = true;
+            }
+            if (emitted.Articulation == Articulation.Sustain && underSlur) emitted.Articulation = Articulation.Legato;
+            if (end > vb.End) vb.End = end;
+        }
+
+        private static void AddTempo(List<(long Tick, int Part, int Index, int Bpm)> tempoEvents,
+            long tick, int part, int index, double quartersPerMinute, string partId, IList<string> issues)
+        {
+            int bpm = (int)Math.Round(quartersPerMinute, MidpointRounding.AwayFromZero);
+            if (bpm <= 0)
+            {
+                issues.Add("musicxml: part '" + partId + "' declares a tempo of " + quartersPerMinute.ToString(CultureInfo.InvariantCulture) + "; it must be positive");
+                return;
+            }
+            tempoEvents.Add((tick, part, index, bpm));
+        }
+
+        private static Timbre TimbreOf(MusicXmlPartInfo? info, VoiceBuild vb)
+        {
+            if (info == null) return Timbre.Piano;
+            MusicXmlInstrumentInfo? inst = null;
+            if (vb.InstrumentId != null) inst = info.Instruments.FirstOrDefault(i => i.Id == vb.InstrumentId);
+            inst ??= info.Instruments.FirstOrDefault();
+            if (inst == null) return Timbre.Piano;
+            if (ScoreMapping.IsPercussionChannel(inst.Channel)) return Timbre.Bell;
+            return inst.Program >= 0 ? ScoreMapping.TimbreForProgram(inst.Program) : Timbre.Piano;
+        }
+
+        private static Articulation ExplicitArticulation(List<string> articulations)
+        {
+            foreach (string a in articulations)
+                if (a == "staccato" || a == "staccatissimo" || a == "spiccato") return Articulation.Staccato;
+            foreach (string a in articulations)
+                if (a == "accent" || a == "strong-accent" || a == "soft-accent") return Articulation.Accent;
+            foreach (string a in articulations)
+                if (a == "tenuto") return Articulation.Tenuto;
+            foreach (string a in articulations)
+                if (a == "detached-legato") return Articulation.Legato;
+            return Articulation.Sustain;
+        }
+
+        private static bool DynamicPerMille(string name, out int perMille)
+        {
+            switch (name)
+            {
+                case "ppp": perMille = 200; return true;
+                case "pp": perMille = 400; return true;
+                case "p": perMille = 600; return true;
+                case "mp": perMille = 800; return true;
+                case "mf": perMille = 1000; return true;
+                case "f": perMille = 1200; return true;
+                case "ff": perMille = 1400; return true;
+                case "fff": perMille = 1600; return true;
+                case "n": perMille = 0; return true;
+                default: perMille = 1000; return false;
+            }
+        }
+
+        private static bool IsAccentDynamic(string name) =>
+            name == "sf" || name == "sfz" || name == "fz" || name == "rf" || name == "rfz" || name == "sffz" || name == "fp";
+
+        private static void ApplyAccent(VoiceBuild vb, long tick)
+        {
+            foreach (ScoreNote note in vb.Notes)
+                if (note.Start == tick && (note.Articulation == Articulation.Sustain || note.Articulation == Articulation.Legato))
+                    note.Articulation = Articulation.Accent;
+        }
+
+        /// <summary>
+        /// The voice's phrase marks: the dynamics contour and the slur spans merged into one
+        /// non-overlapping partition of the voice's timeline. Each piece carries the dynamics the
+        /// contour writes over it, so a slur can never erase a level written under it; a piece is a
+        /// phrase when a slur covers it (the span rubato and breath shape) or its dynamics are not
+        /// the identity. A wedge ramps between the written levels, split at any level inside it.
+        /// </summary>
+        private static void AddVoicePhrases(string partId, VoiceBuild vb, List<PhraseMark> dst, IList<string> issues)
+        {
+            if (vb.End <= 0) return;
+
+            var wedges = new List<(long Start, long End)>();
+            long openWedge = -1;
+            foreach ((long tick, string type) in vb.Wedges.OrderBy(w => w.Tick))
+            {
+                if (type == "crescendo" || type == "diminuendo")
+                {
+                    if (openWedge >= 0) wedges.Add((openWedge, tick));
+                    openWedge = tick;
+                }
+                else if (type == "stop")
+                {
+                    if (openWedge >= 0) { wedges.Add((openWedge, tick)); openWedge = -1; }
+                    else issues.Add("musicxml: a wedge stop without a start");
+                }
+            }
+            if (openWedge >= 0)
+            {
+                wedges.Add((openWedge, vb.End));
+                issues.Add("musicxml: a wedge is never stopped; held to the end");
+            }
+
+            var marks = vb.Dynamics.ToList();
+            // A hairpin reaches the next written level even when that level is written after its
+            // stop (the common notation): hold the target from the stop until the mark arrives.
+            foreach ((long s, long e) in wedges)
+            {
+                int target = -1;
+                long targetTick = long.MaxValue;
+                foreach ((long mt, int mv) in vb.Dynamics)
+                    if (mt >= e && mt < targetTick) { targetTick = mt; target = mv; }
+                if (target >= 0 && targetTick > e) marks.Add((e, target));
+            }
+            marks = marks.OrderBy(d => d.Tick).ToList();
+            int BaseLevel(long t)
+            {
+                int level = 1000;
+                foreach ((long tick, int perMille) in marks)
+                {
+                    if (tick <= t) level = perMille;
+                    else break;
+                }
+                return level;
+            }
+
+            // The dynamic contour as flat/ramp segments between written levels and wedge ends.
+            var contour = new List<(long Start, long End, int From, int To)>();
+            var dynBounds = new SortedSet<long>();
+            foreach ((long tick, int _) in marks) if (tick <= vb.End) dynBounds.Add(tick);
+            foreach ((long s, long e) in wedges)
+            {
+                if (s <= vb.End) dynBounds.Add(s);
+                dynBounds.Add(Math.Min(e, vb.End));
+            }
+            if (dynBounds.Count > 0)
+            {
+                dynBounds.Add(vb.End);
+                List<long> db = dynBounds.ToList();
+                for (int i = 0; i + 1 < db.Count; i++)
+                {
+                    long b0 = db[i], b1 = db[i + 1];
+                    if (b1 <= b0) continue;
+                    int from = BaseLevel(b0);
+                    bool inWedge = wedges.Any(w => w.Start <= b0 && b1 <= w.End);
+                    contour.Add((b0, b1, from, inWedge ? BaseLevel(b1) : from));
+                }
+            }
+
+            // The slur spans, closing any unclosed slur at the end.
+            var slurs = new List<(long Start, long End)>();
+            foreach (PhraseMark slur in vb.Slurs) slurs.Add((slur.Start, slur.End));
+            foreach (KeyValuePair<string, long> openSlur in vb.SlurStart)
+            {
+                if (vb.End > openSlur.Value)
+                {
+                    slurs.Add((openSlur.Value, vb.End));
+                    issues.Add("musicxml: voice '" + partId + "' has a slur that is never stopped; held to the end");
+                }
+            }
+            if (contour.Count == 0 && slurs.Count == 0) return;
+
+            var breaks = new SortedSet<long> { vb.End };
+            foreach ((long s, long e, int _, int _) in contour) { breaks.Add(s); breaks.Add(e); }
+            foreach ((long s, long e) in slurs)
+            {
+                if (s <= vb.End) breaks.Add(s);
+                if (e <= vb.End) breaks.Add(e);
+            }
+            List<long> B = breaks.ToList();
+            for (int i = 0; i + 1 < B.Count; i++)
+            {
+                long a = B[i], b = B[i + 1];
+                if (b <= a) continue;
+                bool inSlur = slurs.Any(s => s.Start <= a && b <= s.End);
+                int from = 1000, to = 1000;
+                foreach ((long s, long e, int cf, int ct) in contour)
+                {
+                    if (s <= a && b <= e)
+                    {
+                        long span = e - s;
+                        if (span < 1) span = 1;
+                        from = (int)(cf + (long)(ct - cf) * (a - s) / span);
+                        to = (int)(cf + (long)(ct - cf) * (b - s) / span);
+                        break;
+                    }
+                }
+                if (inSlur || from != 1000 || to != 1000)
+                    dst.Add(new PhraseMark { Start = a, End = b, DynamicFromPerMille = from, DynamicToPerMille = to });
+            }
+        }
+
+        private static double NoteTypeQuarters(string type)
+        {
+            switch (type)
+            {
+                case "maxima": return 32;
+                case "long": return 16;
+                case "breve": return 8;
+                case "whole": return 4;
+                case "half": return 2;
+                case "quarter": return 1;
+                case "eighth": return 0.5;
+                case "16th": return 0.25;
+                case "32nd": return 0.125;
+                case "64th": return 0.0625;
+                case "128th": return 0.03125;
+                case "256th": return 0.015625;
+                case "512th": return 0.0078125;
+                case "1024th": return 0.00390625;
+                default: return 0;
+            }
+        }
+
+        private static double DotFactor(int dots)
+        {
+            double factor = 1, add = 0.5;
+            for (int i = 0; i < dots; i++) { factor += add; add /= 2; }
+            return factor;
+        }
+
+        private static int TargetDivisions(MusicXmlFileData file, IList<string> issues)
+        {
+            var values = new HashSet<int>();
+            foreach (MusicXmlPartData part in file.Parts)
+                foreach (MusicXmlEvent ev in part.Events)
+                    if (ev is MusicXmlDivisionsEvent d && d.Value > 0) values.Add(d.Value);
+            if (values.Count == 0)
+            {
+                issues.Add("musicxml: no divisions declared; reading durations as quarters");
+                return 1;
+            }
+            long lcm = 1;
+            bool overflow = false;
+            foreach (int v in values)
+            {
+                try { lcm = checked(lcm / Gcd(lcm, v) * v); }
+                catch (OverflowException) { overflow = true; break; }
+                if (lcm > int.MaxValue) { overflow = true; break; }
+            }
+            if (overflow)
+            {
+                int max = values.Max();
+                issues.Add("musicxml: the parts' divisions do not fit one ticks-per-quarter; rounding to " + max);
+                return max;
+            }
+            return (int)lcm;
+        }
+
+        private static long Gcd(long a, long b)
+        {
+            while (b != 0) { long t = a % b; a = b; b = t; }
+            return a;
+        }
+
+        private static long SatAdd(long a, long b)
+        {
+            if (b > 0 && a > long.MaxValue - b) return long.MaxValue;
+            if (b < 0 && a < long.MinValue - b) return long.MinValue;
+            return a + b;
+        }
+    }
+}
