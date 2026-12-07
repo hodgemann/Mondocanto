@@ -22,6 +22,8 @@ namespace Mondocanto
         /// <list type="bullet">
         /// <item><c>music.hand</c>: a piano hand that must strike more keys than it has fingers, a
         /// chord wider than one hand reaches, or a leap the hand cannot travel in the written time.</item>
+        /// <item><c>music.bow</c>: a string desk asked to change bow faster than the bow can stroke
+        /// and reverse. Slurred (legato) notes share a bow and need no reversal.</item>
         /// <item><c>music.horn</c>: a horn voice that sounds two notes at once (one player sounds
         /// one note), then a horn line that plays longer than one breath without a rest.</item>
         /// <item><c>music.range</c>: a note outside its instrument's house sounding range.</item>
@@ -39,6 +41,8 @@ namespace Mondocanto
             if (!Performer.Validate(score, page, issues, out nominal) || score == null) return false;
             HandPlan plan = HandPlanner.Plan(score);
             for (int i = 0; i < plan.Notices.Length; i++) notices.Add(plan.Notices[i]);
+            BowPlan bow = BowPlanner.Plan(score);
+            for (int i = 0; i < bow.Notices.Length; i++) notices.Add(bow.Notices[i]);
             Instruments.Check(score, notices);
             return true;
         }

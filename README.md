@@ -1,4 +1,4 @@
-# Mondocanto 0.7.5
+# Mondocanto 0.8.0
 
 One performer for a written score.
 
@@ -17,7 +17,8 @@ isolated out, every rank stays on the written attack.
 ## Hearing it
 
 Lantern Prelude and Lantern Cadence ship with Mondocanto. Lantern Stride, a four-bar study for
-the pianist's hands, ships beside them but is not in the rotation: `--piece stride` plays it.
+the pianist's hands, and Lantern Strings, a four-bar study for the section's bow, ship beside
+them but are not in the rotation: `--piece stride` and `--piece strings` play them.
 
 ```bash
 dotnet run --project src/Mondocanto.Cli -- render --out lantern.wav
@@ -25,6 +26,7 @@ dotnet run --project src/Mondocanto.Cli -- render --out lantern-calm.wav --level
 dotnet run --project src/Mondocanto.Cli -- render --out lantern-long.wav --seconds 60 --seed 7
 dotnet run --project src/Mondocanto.Cli -- render --out lantern-lead.wav --isolate lead --expression 200
 dotnet run --project src/Mondocanto.Cli -- render --out stride.wav --piece stride --level 0 --expression 100
+dotnet run --project src/Mondocanto.Cli -- render --out strings.wav --piece strings --level 0 --expression 100
 ```
 
 The default file is one pass of Lantern Prelude at level 3, every voice, and expression 40.
@@ -40,7 +42,8 @@ and inner-soft, tenuto notes lean, and accents and legato hold a little past the
 release. Strings and horn breathe between phrases: they lift before each new phrase and its
 first note speaks with a bow bite or a breath bloom. The pianist's hands roll a chord they
 cannot reach, arrive late after a leap they cannot make in time, and leave their keys early to
-make a leap. A higher expression scales the same reading further; there is no upper cap.
+make a leap. The string section's bow arrives late after a bow change it cannot make in time,
+and the lateness carries. A higher expression scales the same reading further; there is no upper cap.
 
 Intensity chooses which voices play. Each voice names the level at which it enters. Higher
 intensity also plays closer to the page. The conductor changes intensity at the next bar line:
@@ -92,7 +95,7 @@ rolls its chords.
 ## Gestures
 
 The interpretive gestures are flags on `PerformancePlan.Gestures` (`HouseGestures`): Rubato,
-Roll, Lead, Voicing, Tenuto, Agogic, Breath and Hands. The default is All. Written marks — tempo, pedal,
+Roll, Lead, Voicing, Tenuto, Agogic, Breath, Hands and Bowing. The default is All. Written marks — tempo, pedal,
 phrase dynamics, articulation — are the page and always apply.
 
 `--isolate` renders a subset for listening comparisons, comma-separated:
@@ -103,6 +106,7 @@ phrase dynamics, articulation — are the page and always apply.
 --isolate voicing,tenuto,agogic
 --isolate breath            # strings and horn breath between phrases
 --isolate hands             # the pianist's hands: reach rolls, late leaps, early release
+--isolate bowing            # the string section's bow: late bow changes
 --isolate none              # the page with no interpretive gesture
 ```
 
@@ -181,12 +185,53 @@ list it is given.
 
 An existing WAV file is left where it is.
 
+### Bowing
+
+A strings voice is a section, and the section bows together. Its notes are played by desks: a
+desk sounds one note at a time, so a divisi chord is several desks, each bowing its own line.
+The plan reads the whole page, every voice at every level, so an intensity change never moves a
+note to another desk. A legato note that begins no later than its desk's previous note stops
+sounding is slurred into the same bow — the bow never leaves the string. Any other note starts
+a new bow, and the bow must reverse between strokes.
+
+The house bow is physical and does not scale with expression:
+
+- **Bow change**: two separate-bow attacks of one desk must be at least 120 ms apart — the bow
+  needs that long to stroke and reverse. Slurred notes share a bow and need no reversal, so a
+  fast legato run asks nothing impossible. 120 ms is a house guideline, not a law of the body:
+  tempo, dynamic and the player's bowing change it.
+
+**What the page asks.** `Technique.Check(score, notices)` reports each bow change a desk cannot
+make in the written time (`music.bow`). Like the hand notices these are timed at the written
+tempo and tempo marks, never rubato, so they are the page: the same for every seed, expression,
+intensity and gesture set, and never a reason to stop a performance. Where a tempo mark's
+rounding leaves it open, the player gets the benefit: a gap that may be long enough fits. The
+shipped Lantern pieces raise none; Lantern Strings raises three.
+
+**How it is played.** Expression 0, or Bowing isolated out, plays an impossible passage exactly
+as written. With the Bowing gesture, at expression 100 and level 0:
+
+- **Late arrival.** A bow change the page asks too fast lands late: the desk's attack waits for
+  the bow to stroke and reverse, and the lateness carries — the next attack measures from where
+  the bow really is, so an impossible run drifts behind until the music gives the bow time. A
+  desk's attacks never change order, and a passage the bow can manage is left exactly as written.
+
+The bow change scales with expression and the intensity response, like the other gestures, from
+nothing at expression 0. A bow change whose written time may fit within the rounding of a tempo
+mark is not reported.
+
+Two interactions are not yet resolved, both narrow and shared with the other gestures: a bar-line
+intensity change clamps a pending note to the bar without re-enforcing the bow interval across it,
+so the first bow change after a join can be tighter than the new reading asks (attacks stay in
+order); and the breath lift is per voice, so a bow-delayed note of one desk can sound briefly into
+another desk's phrase entrance. Neither moves a shipped piece.
+
 ### Instruments
 
 `Technique.Check` also reads the page for the other players. Like the hand notices these are
 the page: timed at the written tempo and tempo marks, the same for every plan, every voice at
-every level, and never a reason to stop a performance. Notices come in four groups, each in
-written order: hands, then one horn player, then horn breath, then range.
+every level, and never a reason to stop a performance. Notices come in five groups, each in
+written order: hands, then bow, then one horn player, then horn breath, then range.
 
 - **One horn player** (`music.horn`). A horn voice is one player and sounds one note. An onset
   where a horn voice strikes two notes together, or starts a note while its previous note still
@@ -252,9 +297,9 @@ dotnet test
 
 | Path | Contents |
 | --- | --- |
-| `src/Mondocanto` | score, performer, hands, technique notices, conductor, synthesizer, WAV writer, repertoire |
+| `src/Mondocanto` | score, performer, hands, bowing, technique notices, conductor, synthesizer, WAV writer, repertoire |
 | `src/Mondocanto.Cli` | `mondocanto render` |
-| `tests/Mondocanto.Tests` | performer, conductor, synthesizer, hands, instrument and WAV tests |
+| `tests/Mondocanto.Tests` | performer, conductor, synthesizer, hands, bowing, instrument and WAV tests |
 
 ## Licence
 

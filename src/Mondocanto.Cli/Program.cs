@@ -33,7 +33,7 @@ internal static class Program
 
     internal static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|all|none] [--change BAR:LEVEL ...]";
+        const string usage = "mondocanto render --out file.wav [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride|strings] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|bowing|all|none] [--change BAR:LEVEL ...]";
         if (args.Length == 0)
         {
             stderr.WriteLine(usage);
@@ -77,8 +77,8 @@ internal static class Program
                 if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
                     throw new ArgumentException("missing piece name for --piece");
                 piece = args[++i].Trim().ToLowerInvariant();
-                if (piece != "lantern" && piece != "stride")
-                    throw new ArgumentException("unknown piece '" + piece + "'; choose lantern or stride");
+                if (piece != "lantern" && piece != "stride" && piece != "strings")
+                    throw new ArgumentException("unknown piece '" + piece + "'; choose lantern, stride or strings");
             }
             else if (opt == "--isolate")
             {
@@ -104,6 +104,10 @@ internal static class Program
         if (piece == "stride")
         {
             rotation.Add(Repertoire.LanternStride());
+        }
+        else if (piece == "strings")
+        {
+            rotation.Add(Repertoire.LanternStrings());
         }
         else
         {
@@ -221,6 +225,7 @@ internal static class Program
                 case "agogic": result |= HouseGestures.Agogic; break;
                 case "breath": result |= HouseGestures.Breath; break;
                 case "hands": result |= HouseGestures.Hands; break;
+                case "bowing": result |= HouseGestures.Bowing; break;
                 default: throw new ArgumentException("unknown gesture '" + part + "' in --isolate");
             }
         }

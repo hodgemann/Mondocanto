@@ -1,0 +1,234 @@
+// Copyright 2026 🪿 MAXIMUM GOOSE LABORATORY
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Numerics;
+
+namespace Mondocanto
+{
+    /// <summary>Which desk (player) bows each note of a score, and what the page asks that no bow can do.</summary>
+    internal sealed class BowPlan
+    {
+        /// <summary>Per written note index: -1 for a note that is not strings, else its desk's number.</summary>
+        public int[] Desk = Array.Empty<int>();
+        /// <summary>How many desks the page's strings voices need.</summary>
+        public int Desks;
+        public string[] Notices = Array.Empty<string>();
+    }
+
+    /// <summary>
+    /// The house string section's bowing. A strings voice is a section: its notes are played by
+    /// desks, and a desk sounds one note at a time, so a divisi chord is several desks. The plan
+    /// reads the whole page, every voice at every level, so an intensity change never moves a note
+    /// to another desk. A legato note contiguous with its desk's previous note is slurred into the
+    /// same bow; any other note starts a new bow, and the bow must reverse between strokes.
+    /// </summary>
+    internal static class BowPlanner
+    {
+        private struct Found
+        {
+            public long Tick;
+            public int Order;
+            public string Text;
+        }
+
+        /// <summary>The tick a note stops sounding on the page: a staccato note sounds half its written length.</summary>
+        internal static long SoundingEnd(ScoreNote note)
+        {
+            long duration = note.Articulation == Articulation.Staccato ? Math.Max(1, note.Duration / 2) : note.Duration;
+            return note.Start + duration;
+        }
+
+        /// <summary>
+        /// True when <paramref name="note"/> is slurred into its desk's previous note: it is legato
+        /// and begins no later than that note's sounding end, so the bow never leaves the string.
+        /// </summary>
+        internal static bool Slurred(ScoreNote previous, ScoreNote note)
+        {
+            return note.Articulation == Articulation.Legato && note.Start <= SoundingEnd(previous);
+        }
+
+        /// <summary>Plans the desks for a score that has passed validation.</summary>
+        public static BowPlan Plan(Score score)
+        {
+            Voice[] voices = score.Voices ?? Array.Empty<Voice>();
+            ScoreNote[] notes = score.Notes ?? Array.Empty<ScoreNote>();
+            var desk = new int[notes.Length];
+            for (int i = 0; i < notes.Length; i++) desk[i] = -1;
+            var found = new List<string>();
+            int desks = 0;
+            // Each strings voice's notes in written order: tick, then pitch, then index.
+            var starts = new SortedSet<long>();
+            for (int v = 0; v < voices.Length; v++)
+            {
+                if (voices[v] == null || voices[v].Timbre != Timbre.Strings) continue;
+                var mine = new List<int>();
+                for (int i = 0; i < notes.Length; i++)
+                    if (notes[i].Voice == v) mine.Add(i);
+                if (mine.Count == 0) continue;
+                mine.Sort(delegate (int a, int b)
+                {
+                    int cmp = notes[a].Start.CompareTo(notes[b].Start);
+                    if (cmp != 0) return cmp;
+                    cmp = notes[a].Pitch.CompareTo(notes[b].Pitch);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                });
+                // Greedy interval partitioning: a desk takes the next note once its previous note
+                // has finished sounding; the fewest desks that cover the voice's overlaps.
+                var free = new List<long>();
+                var mineDesk = new List<int>();
+                foreach (int i in mine)
+                {
+                    starts.Add(notes[i].Start);
+                    int d = -1;
+                    for (int k = 0; k < free.Count; k++)
+                        if (free[k] <= notes[i].Start) { d = k; break; }
+                    if (d < 0) { d = free.Count; free.Add(0); mineDesk.Add(desks++); }
+                    desk[i] = mineDesk[d];
+                    free[d] = SoundingEnd(notes[i]);
+                }
+            }
+            // The page clock times each attack at the written tempo and tempo marks, never rubato.
+            var ticks = new List<long>(starts);
+            long denom;
+            PageTime[]? times = PageClock.Times(score, ticks, out denom);
+            if (times == null)
+            {
+                found.Add("music.bow: the written time does not fit in 64-bit microseconds; bow changes are not checked");
+                return new BowPlan { Desk = desk, Desks = desks, Notices = found.ToArray() };
+            }
+            BigInteger need = (BigInteger)HouseStyle.BowChangeMs * 1000 * denom;
+            // Walk each desk's notes in written order and report a bow change the bow cannot make.
+            var byDesk = new List<List<int>>();
+            for (int d = 0; d < desks; d++) byDesk.Add(new List<int>());
+            for (int i = 0; i < notes.Length; i++)
+                if (desk[i] >= 0) byDesk[desk[i]].Add(i);
+            var ordered = new List<Found>();
+            foreach (List<int> line in byDesk)
+            {
+                line.Sort(delegate (int a, int b)
+                {
+                    int cmp = notes[a].Start.CompareTo(notes[b].Start);
+                    return cmp != 0 ? cmp : a.CompareTo(b);
+                });
+                for (int n = 1; n < line.Count; n++)
+                {
+                    int prev = line[n - 1], cur = line[n];
+                    if (Slurred(notes[prev], notes[cur])) continue;
+                    PageTime from = times[ticks.BinarySearch(notes[prev].Start)];
+                    PageTime to = times[ticks.BinarySearch(notes[cur].Start)];
+                    // A gap that may be long enough fits: rounding under a tempo mark goes the player's way.
+                    if (PageClock.Upper(from, to, denom) >= need) continue;
+                    var named = new List<int> { prev, cur };
+                    named.Sort();
+                    string who = "the strings '" + voices[notes[cur].Voice].Id + "' ";
+                    ordered.Add(new Found
+                    {
+                        Tick = notes[cur].Start,
+                        Order = cur,
+                        Text = "music.bow: " + Technique.At(score, notes[cur].Start) + ", " + Notes(named) + ": "
+                            + who + "changes bow in " + Ms((long)(PageClock.Lower(from, to, denom) / denom)) + "; a bow change takes "
+                            + Ms(HouseStyle.BowChangeMs * 1000L),
+                    });
+                }
+            }
+            // List.Sort is not stable: the order key breaks every tie.
+            ordered.Sort(delegate (Found a, Found b)
+            {
+                int cmp = a.Tick.CompareTo(b.Tick);
+                return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+            });
+            foreach (Found f in ordered) found.Add(f.Text);
+            return new BowPlan { Desk = desk, Desks = desks, Notices = found.ToArray() };
+        }
+
+        private static string Notes(List<int> indices)
+        {
+            return (indices.Count == 1 ? "note " : "notes ") + Technique.List(indices);
+        }
+
+        private static string Ms(long micros)
+        {
+            long whole = micros / 1000;
+            long tenth = micros % 1000 / 100;
+            return whole.ToString(CultureInfo.InvariantCulture) + "." + tenth.ToString(CultureInfo.InvariantCulture) + " ms";
+        }
+    }
+
+    /// <summary>
+    /// The Bowing gesture: the house section's bow in sample time. A bow change the page asks too
+    /// fast arrives late — the bow needs <see cref="HouseStyle.BowChangeMs"/> to stroke and reverse —
+    /// and the lateness carries, so a desk's attacks never change order. A passage the bow can
+    /// manage is left exactly as written, so the gesture is identity on a possible page.
+    /// </summary>
+    internal static class BowPerformer
+    {
+        /// <summary>
+        /// Moves the attacks of strings notes for the bow. <paramref name="realized"/> is in written
+        /// order (tick, pitch, voice, index); <paramref name="notes"/> is the written page. Returns
+        /// false when the timing overflows.
+        /// </summary>
+        public static bool Shift(RealizedNote[] realized, ScoreNote[] notes, BowPlan plan, int sampleRate, long amount)
+        {
+            var lastAttack = new long[plan.Desks];
+            var lastDelay = new long[plan.Desks];
+            var lastEnd = new long[plan.Desks];
+            var lastNote = new int[plan.Desks];
+            for (int d = 0; d < plan.Desks; d++) lastNote[d] = -1;
+            try
+            {
+                // Scale before rounding, so a low sample rate keeps the expression's share of the
+                // interval instead of truncating the unscaled milliseconds to nothing.
+                long need = (long)((BigInteger)HouseStyle.BowChangeMs * sampleRate * amount / 1000 / 1000);
+                for (int i = 0; i < realized.Length; i++)
+                {
+                    RealizedNote note = realized[i];
+                    if (note.Timbre != Timbre.Strings) continue;
+                    int desk = plan.Desk[note.Index];
+                    if (desk < 0) continue;
+                    int prev = lastNote[desk];
+                    long delay;
+                    if (prev < 0)
+                    {
+                        delay = 0;
+                    }
+                    else if (BowPlanner.Slurred(notes[prev], notes[note.Index]))
+                    {
+                        // A slur carries its predecessor's delay: the bow never left the string, so
+                        // the whole stroke moves together and the desk's attacks stay in order.
+                        delay = lastDelay[desk];
+                    }
+                    else
+                    {
+                        // A new bow waits for the reversal and for the previous note to stop
+                        // sounding, so one desk never sounds two separate bows at once. A gap the
+                        // bow can manage clears the delay: the desk catches up.
+                        long earliest = checked(Math.Max(lastAttack[desk] + Math.Max(1L, need), lastEnd[desk]));
+                        delay = note.StartSample < earliest ? checked(earliest - note.StartSample) : 0;
+                    }
+                    if (delay != 0)
+                    {
+                        note.StartSample = checked(note.StartSample + delay);
+                        note.EndSample = checked(note.EndSample + delay);
+                        note.DecayEndSample = checked(note.DecayEndSample + delay);
+                        if (note.EndSample <= note.StartSample) note.EndSample = checked(note.StartSample + 1);
+                        if (note.DecayEndSample < note.EndSample) note.DecayEndSample = note.EndSample;
+                        realized[i] = note;
+                    }
+                    // The written index, not the realized one: Slurred reads the written page.
+                    lastNote[desk] = note.Index;
+                    lastAttack[desk] = realized[i].StartSample;
+                    lastDelay[desk] = delay;
+                    lastEnd[desk] = realized[i].EndSample;
+                }
+            }
+            catch (OverflowException)
+            {
+                return false;
+            }
+            return true;
+        }
+    }
+}

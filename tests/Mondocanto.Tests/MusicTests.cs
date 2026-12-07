@@ -2655,14 +2655,15 @@ public class InstrumentTests
     [Test]
     public void Each_Instrument_Sounds_Inside_Its_House_Range()
     {
+        // The strings notes are slurred so they ask no bow change: this test is about range.
         Assert.That(Check(Band(
             At(0, 35, 0, 1), At(0, 77, 1, 1),
-            At(2, 28, 0, 1), At(2, 103, 1, 1),
+            At(2, 28, 0, 1, Articulation.Legato), At(2, 103, 1, 1, Articulation.Legato),
             At(3, 21, 0, 1), At(3, 108, 100, 1),
             At(4, 0, 0, 1), At(4, 127, 1, 1))), Is.Empty);
         List<string> notices = Check(Band(
             At(0, 34, 0, 1), At(0, 78, 1, 1),
-            At(2, 27, 0, 1), At(2, 104, 1, 1),
+            At(2, 27, 0, 1, Articulation.Legato), At(2, 104, 1, 1, Articulation.Legato),
             At(3, 20, 0, 1), At(3, 109, 100, 1)));
         Assert.That(notices.Count, Is.EqualTo(6));
         Assert.That(notices[0], Is.EqualTo("music.range: bar 1, tick 0, note 0: the horn 'horn' sounds A#1 (MIDI 34), outside the horn's house sounding range B1 to F5 (MIDI 35 to 77)"));
@@ -2757,6 +2758,352 @@ public class InstrumentTests
             if (note.Voice == 3 && note.Start == 88) note.Duration = 8;
         List<string> notices = Check(prelude);
         Assert.That(notices.Single(), Is.EqualTo("music.horn: bar 5, tick 64, notes 48, 55: the horn 'horn' plays 13.334 s from note 48 to the release of note 55 without a rest of 150 ms; one breath lasts 12.000 s"));
+    }
+}
+
+public class BowingTests
+{
+    // 300 bpm, four ticks per quarter: one tick is 50 ms, 500 samples at 10 kHz. The bow's
+    // 120 ms change is 1200 samples there, so consecutive ticks ask a bow change too fast.
+    private static Score Strings(params ScoreNote[] notes) => new Score
+    {
+        Id = "strings",
+        Divisions = 4,
+        BeatsPerBar = 4,
+        TempoBpm = 300,
+        Voices = new[] { new Voice { Id = "strings", Timbre = Timbre.Strings } },
+        Notes = notes,
+    };
+
+    private static ScoreNote At(int pitch, long start, long duration, Articulation art = Articulation.Sustain)
+        => new ScoreNote { Voice = 0, Pitch = pitch, Start = start, Duration = duration, Velocity = 80, Articulation = art };
+
+    private static PerformancePlan Plan(int expression, HouseGestures gestures, int level = 0, int rate = 10000)
+        => new PerformancePlan(1, level, expression, rate) { Gestures = gestures };
+
+    private static Realization Play(Score score, PerformancePlan plan)
+    {
+        var issues = new List<string>();
+        Realization made = Performer.Realize(score, plan, issues);
+        Assert.That(issues, Is.Empty, string.Join("; ", issues));
+        return made;
+    }
+
+    private static RealizedNote Written(Realization made, int index)
+    {
+        foreach (RealizedNote note in made.Notes)
+            if (note.Index == index) return note;
+        Assert.Fail("missing note " + index);
+        return default;
+    }
+
+    private static List<string> Check(Score score)
+    {
+        var notices = new List<string>();
+        Assert.That(Technique.Check(score, notices), Is.True);
+        return notices;
+    }
+
+    private static void AssertSame(Realization a, Realization b)
+    {
+        Assert.That(a.Notes.Length, Is.EqualTo(b.Notes.Length));
+        for (int i = 0; i < a.Notes.Length; i++)
+        {
+            Assert.That(a.Notes[i].StartSample, Is.EqualTo(b.Notes[i].StartSample), "start of " + i);
+            Assert.That(a.Notes[i].EndSample, Is.EqualTo(b.Notes[i].EndSample), "end of " + i);
+            Assert.That(a.Notes[i].DecayEndSample, Is.EqualTo(b.Notes[i].DecayEndSample), "decay of " + i);
+            Assert.That(a.Notes[i].Velocity, Is.EqualTo(b.Notes[i].Velocity), "velocity of " + i);
+        }
+        Assert.That(a.LengthSamples, Is.EqualTo(b.LengthSamples));
+    }
+
+    [Test]
+    public void Bowing_Is_The_Page_At_Expression_Zero_And_When_Off()
+    {
+        Score study = Repertoire.LanternStrings();
+        AssertSame(Play(study, Plan(0, HouseGestures.All)), Play(study, Plan(100, HouseGestures.None)));
+        AssertSame(Play(study, Plan(0, HouseGestures.Bowing)), Play(study, Plan(0, HouseGestures.None)));
+        // The study is written to need the bow: with it the run's second note arrives late.
+        Realization off = Play(study, Plan(100, HouseGestures.All & ~HouseGestures.Bowing));
+        Realization on = Play(study, Plan(100, HouseGestures.All));
+        Assert.That(Written(on, 1).StartSample, Is.GreaterThan(Written(off, 1).StartSample));
+    }
+
+    [Test]
+    public void The_Shipped_Pieces_Ask_No_Bow_Change_Impossible_And_Do_Not_Move()
+    {
+        foreach (Score score in new[] { Repertoire.LanternPrelude(), Repertoire.LanternCadence() })
+        {
+            Assert.That(Check(score), Is.Empty, score.Id);
+            AssertSame(Play(score, Plan(100, HouseGestures.All, level: 3)),
+                Play(score, Plan(100, HouseGestures.All & ~HouseGestures.Bowing, level: 3)));
+        }
+    }
+
+    [Test]
+    public void A_Too_Fast_Bow_Change_Arrives_Late_And_The_Lateness_Carries()
+    {
+        Score score = Strings(At(62, 0, 1), At(64, 1, 1), At(65, 2, 1), At(67, 3, 1));
+        Realization full = Play(score, Plan(100, HouseGestures.Bowing));
+        Assert.That(Written(full, 0).StartSample, Is.EqualTo(0));
+        Assert.That(Written(full, 1).StartSample, Is.EqualTo(1200));
+        Assert.That(Written(full, 2).StartSample, Is.EqualTo(2400));
+        Assert.That(Written(full, 3).StartSample, Is.EqualTo(3600));
+        // The bow keeps the written length: one tick is 500 samples.
+        Assert.That(Written(full, 1).EndSample, Is.EqualTo(1700));
+        Realization half = Play(score, Plan(50, HouseGestures.Bowing));
+        // Half the expression needs half the spacing: 0 + 600.
+        Assert.That(Written(half, 1).StartSample, Is.EqualTo(600));
+        List<string> notices = Check(score);
+        Assert.That(notices.Count, Is.EqualTo(3));
+        Assert.That(notices[0], Does.Contain("the strings 'strings' changes bow in 50.0 ms; a bow change takes 120.0 ms"));
+    }
+
+    [Test]
+    public void A_Slur_Needs_No_Bow_Change()
+    {
+        Score score = Strings(At(62, 0, 1, Articulation.Legato), At(64, 1, 1, Articulation.Legato), At(65, 2, 1, Articulation.Legato));
+        Assert.That(Check(score), Is.Empty);
+        AssertSame(Play(score, Plan(100, HouseGestures.Bowing)), Play(score, Plan(100, HouseGestures.None)));
+    }
+
+    [Test]
+    public void A_Legato_Note_After_A_Rest_Starts_A_New_Bow()
+    {
+        // Legato only slurs when contiguous; after a rest the bow leaves the string and starts again.
+        Score score = Strings(At(62, 0, 1, Articulation.Legato), At(64, 2, 1, Articulation.Legato));
+        Assert.That(Check(score).Single(), Does.Contain("changes bow in 100.0 ms"));
+    }
+
+    [Test]
+    public void Divisi_Desks_Bow_Independently()
+    {
+        // A divisi chord is two desks, not one player striking twice: no bow change, no notice.
+        Assert.That(Check(Strings(At(62, 0, 4), At(69, 0, 4))), Is.Empty);
+        // Each desk then steps on its own: one bow change per desk, not across them.
+        List<string> notices = Check(Strings(At(62, 0, 1), At(69, 0, 1), At(64, 1, 1), At(71, 1, 1)));
+        Assert.That(notices.Count, Is.EqualTo(2));
+        Assert.That(notices[0], Does.Contain("notes 0, 2"));
+        Assert.That(notices[1], Does.Contain("notes 1, 3"));
+    }
+
+    [Test]
+    public void A_Bow_Change_That_Fits_Is_Left_As_Written()
+    {
+        // Three ticks at 300 bpm is 150 ms: the bow manages it.
+        Score score = Strings(At(62, 0, 1), At(64, 3, 1));
+        Assert.That(Check(score), Is.Empty);
+        AssertSame(Play(score, Plan(100, HouseGestures.Bowing)), Play(score, Plan(100, HouseGestures.None)));
+    }
+
+    [Test]
+    public void A_Bow_Change_Exactly_At_The_Limit_Fits()
+    {
+        // 250 bpm: one tick is 60 ms, two are exactly the bow's 120 ms.
+        Score score = Strings(At(62, 0, 1), At(64, 2, 1));
+        score.TempoBpm = 250;
+        Assert.That(Check(score), Is.Empty);
+        AssertSame(Play(score, Plan(100, HouseGestures.Bowing)), Play(score, Plan(100, HouseGestures.None)));
+        Score fast = Strings(At(62, 0, 1), At(64, 1, 1));
+        fast.TempoBpm = 250;
+        Assert.That(Check(fast).Single(), Does.Contain("changes bow in 60.0 ms"));
+    }
+
+    [Test]
+    public void Bow_Notices_Use_The_Written_Tempo()
+    {
+        Score score = Strings(At(62, 0, 1), At(64, 1, 1));
+        Assert.That(Check(score).Count, Is.EqualTo(1));
+        // A written slowing to 40 % makes the tick 125 ms: the bow change fits.
+        score.TempoMarks = new[] { new TempoMark { Start = 0, End = 8, FromPerMille = 400, ToPerMille = 400 } };
+        Assert.That(Check(score), Is.Empty);
+    }
+
+    [Test]
+    public void The_Study_Is_Deterministic_And_Reports_Its_Three_Impossibilities()
+    {
+        Score study = Repertoire.LanternStrings();
+        List<string> notices = Check(study);
+        Assert.That(notices.Count, Is.EqualTo(3));
+        Assert.That(notices[0], Does.Contain("notes 0, 1").And.Contain("changes bow in 93.7 ms"));
+        Assert.That(notices[1], Does.Contain("notes 1, 2"));
+        Assert.That(notices[2], Does.Contain("notes 2, 3"));
+        AssertSame(Play(study, Plan(100, HouseGestures.All)), Play(study, Plan(100, HouseGestures.All)));
+    }
+
+    [Test]
+    public void Notices_Come_Hands_Then_Bow_Then_Horn_Then_Range()
+    {
+        var score = new Score
+        {
+            Id = "order",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 300,
+            Voices = new[]
+            {
+                new Voice { Id = "piano", Timbre = Timbre.Piano, Hand = PianoHand.Left },
+                new Voice { Id = "strings", Timbre = Timbre.Strings },
+                new Voice { Id = "horn", Timbre = Timbre.Horn },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 48, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 62, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 64, Start = 1, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 2, Pitch = 60, Start = 2, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 2, Pitch = 64, Start = 2, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 20, Start = 3, Duration = 1, Velocity = 80 },
+            },
+        };
+        List<string> notices = Check(score);
+        Assert.That(notices.Count, Is.EqualTo(4));
+        Assert.That(notices[0], Does.StartWith("music.hand:"));
+        Assert.That(notices[1], Does.StartWith("music.bow:"));
+        Assert.That(notices[2], Does.StartWith("music.horn:"));
+        Assert.That(notices[3], Does.StartWith("music.range:"));
+    }
+
+    [Test]
+    public void A_Bow_Change_Notice_Ignores_Intensity()
+    {
+        var score = new Score
+        {
+            Id = "level",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 300,
+            Voices = new[]
+            {
+                new Voice { Id = "s0", Timbre = Timbre.Strings },
+                new Voice { Id = "s1", Timbre = Timbre.Strings, EnterAtLevel = 99 },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 1, Pitch = 62, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 64, Start = 1, Duration = 1, Velocity = 80 },
+            },
+        };
+        Assert.That(Check(score).Single(), Does.Contain("the strings 's1' changes bow"));
+    }
+
+    [Test]
+    public void The_Bowing_Gesture_Scales_With_Intensity()
+    {
+        Score score = Strings(At(62, 0, 1), At(64, 1, 1));
+        Realization level0 = Play(score, Plan(100, HouseGestures.Bowing, level: 0));
+        Realization level3 = Play(score, Plan(100, HouseGestures.Bowing, level: 3));
+        Assert.That(Written(level3, 1).StartSample, Is.LessThan(Written(level0, 1).StartSample));
+    }
+
+    [Test]
+    public void A_Huge_Expression_Stays_Finite()
+    {
+        Score score = Strings(At(62, 0, 1), At(64, 1, 1));
+        Realization made = Play(score, new PerformancePlan(1, 0, int.MaxValue, 10000) { Gestures = HouseGestures.Bowing });
+        Assert.That(Written(made, 1).StartSample, Is.GreaterThan(0));
+    }
+
+    [Test]
+    public void A_Slur_Is_Read_From_The_Written_Page_Not_The_Realized_Order()
+    {
+        // The strings notes are written first but sound after the piano's, so their realized
+        // indexes differ from their written ones. The slur must still be read from the page.
+        var score = new Score
+        {
+            Id = "mixed",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 300,
+            Voices = new[]
+            {
+                new Voice { Id = "strings", Timbre = Timbre.Strings },
+                new Voice { Id = "piano", Timbre = Timbre.Piano },
+            },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 10, Duration = 1, Velocity = 80, Articulation = Articulation.Legato },
+                new ScoreNote { Voice = 0, Pitch = 64, Start = 11, Duration = 1, Velocity = 80, Articulation = Articulation.Legato },
+                new ScoreNote { Voice = 1, Pitch = 60, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 60, Start = 1, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 60, Start = 2, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 60, Start = 3, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 1, Pitch = 60, Start = 4, Duration = 1, Velocity = 80 },
+            },
+        };
+        Assert.That(Check(score), Is.Empty);
+        AssertSame(Play(score, Plan(100, HouseGestures.Bowing)), Play(score, Plan(100, HouseGestures.None)));
+    }
+
+    [Test]
+    public void A_Slurred_Note_Never_Overtakes_Its_Delayed_Predecessor()
+    {
+        // Two separate bows then a contiguous legato: the slur carries the bow's delay, so the
+        // desk's attacks stay in order even though the slur bypasses the reversal check.
+        Score score = Strings(At(62, 0, 1), At(64, 1, 1), At(65, 2, 1, Articulation.Legato));
+        Realization made = Play(score, Plan(100, HouseGestures.Bowing));
+        Assert.That(Written(made, 0).StartSample, Is.EqualTo(0));
+        Assert.That(Written(made, 1).StartSample, Is.EqualTo(1200));
+        Assert.That(Written(made, 2).StartSample, Is.GreaterThan(Written(made, 1).StartSample));
+    }
+
+    [Test]
+    public void A_Delayed_Bow_Never_Overlaps_The_Next_Separate_Bow()
+    {
+        // The middle note is long (four ticks); its delay must not let the next separate bow
+        // sound while it still rings on the same desk.
+        Score score = Strings(At(62, 0, 1), At(64, 1, 4), At(65, 5, 1));
+        Realization made = Play(score, Plan(100, HouseGestures.Bowing));
+        Assert.That(Written(made, 2).StartSample, Is.GreaterThanOrEqualTo(Written(made, 1).EndSample));
+    }
+
+    [Test]
+    public void The_Bow_Spacing_Scales_Before_It_Rounds()
+    {
+        // At 8 Hz the unscaled 120 ms interval truncates to 0 samples; scaling first keeps 9.
+        Score score = Strings(At(62, 0, 1), At(64, 1, 1));
+        Realization made = Play(score, new PerformancePlan(1, 0, 1000, 8) { Gestures = HouseGestures.Bowing });
+        Assert.That(Written(made, 1).StartSample, Is.GreaterThanOrEqualTo(9));
+    }
+
+    [Test]
+    public void A_Bow_Notice_Shows_The_Gap_Below_The_Limit()
+    {
+        // 240001 bpm, one tick per beat: ticks 1 and 481 are ~119.9995 ms apart, just under 120.
+        // The notice must not display the gap as the limit itself.
+        Score score = Strings(At(62, 1, 1), At(64, 481, 1));
+        score.TempoBpm = 240001;
+        score.Divisions = 1;
+        Assert.That(Check(score).Single(), Does.Contain("changes bow in 119.9 ms"));
+    }
+
+    [Test]
+    public void A_Staccato_Frees_Its_Desk_At_The_Half_Length()
+    {
+        // A staccato note sounds half its length, so the next note joins its desk and asks a bow
+        // change; the same notes written sustain overlap and are two desks instead.
+        Score stacc = Strings(At(62, 0, 4, Articulation.Staccato), At(64, 2, 1));
+        Assert.That(Check(stacc).Count, Is.EqualTo(1));
+        Score sustain = Strings(At(62, 0, 4), At(64, 2, 1));
+        Assert.That(Check(sustain), Is.Empty);
+    }
+
+    [Test]
+    public void A_Divisi_Chord_Plays_As_Written()
+    {
+        Score score = Strings(At(62, 0, 4), At(69, 0, 4));
+        AssertSame(Play(score, Plan(100, HouseGestures.Bowing)), Play(score, Plan(100, HouseGestures.None)));
+    }
+
+    [Test]
+    public void A_Clock_Overflow_Reports_The_Bow_Check_Skipped()
+    {
+        Score score = Strings(At(62, 0, 1), At(64, 1, 1));
+        score.TempoBpm = int.MaxValue;
+        score.Divisions = int.MaxValue;
+        Assert.That(Check(score).Single(),
+            Is.EqualTo("music.bow: the written time does not fit in 64-bit microseconds; bow changes are not checked"));
     }
 }
 

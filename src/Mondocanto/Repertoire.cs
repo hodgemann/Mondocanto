@@ -5,13 +5,15 @@ namespace Mondocanto
 {
     /// <summary>
     /// Lantern Prelude and Lantern Cadence, the pieces that ship with Mondocanto, and Lantern
-    /// Stride, a study for the pianist's hands that is not in the rotation.
+    /// Stride and Lantern Strings, studies for the pianist's hands and the section's bow that are
+    /// not in the rotation.
     /// </summary>
     public static class Repertoire
     {
         public const string PreludeId = "lantern-prelude";
         public const string CadenceId = "lantern-cadence";
         public const string StrideId = "lantern-stride";
+        public const string StringsId = "lantern-strings";
 
         public static Rotation Pieces()
         {
@@ -215,6 +217,55 @@ namespace Mondocanto
             notes.Add(N(1, 74, 96, 32, 92, Articulation.Tenuto));          // D5 A5 F6: a tenth and more
             notes.Add(N(1, 81, 96, 32, 80, Articulation.Tenuto));
             notes.Add(N(1, 89, 96, 32, 86, Articulation.Tenuto));
+            score.Notes = notes.ToArray();
+            return score;
+        }
+
+        /// <summary>
+        /// Lantern Strings, a four-bar study for the section's bow in D minor. Bar 1 is a détaché
+        /// run of sixteenths at 160 bpm: 93.75 ms apart, faster than the bow's 120 ms change, so the
+        /// page reports three bow changes and the section arrives late, the lateness carrying until
+        /// the long A4 lets it catch up. Bar 2 is a legato slur on one bow, bar 3 a divisi chord two
+        /// desks share, and bar 4 a divisi slur: none asks a bow change the bow cannot make. It is
+        /// not in the rotation.
+        /// </summary>
+        public static Score LanternStrings()
+        {
+            const int div = 4;
+            var score = new Score
+            {
+                Id = StringsId,
+                Title = "Lantern Strings",
+                Divisions = div,
+                BeatsPerBar = 4,
+                TempoBpm = 160,
+                LengthTicks = 64,
+                Voices = new[]
+                {
+                    new Voice { Id = "strings", Timbre = Timbre.Strings, EnterAtLevel = 0, Priority = 1 },
+                },
+                Phrases = new[]
+                {
+                    new PhraseMark { Start = 0, End = 64, DynamicFromPerMille = 900, DynamicToPerMille = 1100 },
+                },
+            };
+            var notes = new System.Collections.Generic.List<ScoreNote>();
+            // Bar 1: a détaché run too fast for the bow, then a long note that lets it catch up.
+            notes.Add(N(0, 62, 0, 1, 80, Articulation.Sustain));          // D4
+            notes.Add(N(0, 64, 1, 1, 80, Articulation.Sustain));          // E4
+            notes.Add(N(0, 65, 2, 1, 80, Articulation.Sustain));          // F4
+            notes.Add(N(0, 67, 3, 1, 80, Articulation.Sustain));          // G4
+            notes.Add(N(0, 69, 8, 8, 80, Articulation.Sustain));          // A4
+            // Bar 2: a legato slur, one bow from the A4 through to the D4.
+            notes.Add(N(0, 65, 16, 4, 80, Articulation.Legato));          // F4
+            notes.Add(N(0, 64, 20, 4, 80, Articulation.Legato));          // E4
+            notes.Add(N(0, 62, 24, 8, 80, Articulation.Legato));          // D4
+            // Bar 3: a divisi chord, two desks, each bowing its own note.
+            notes.Add(N(0, 62, 32, 16, 76, Articulation.Sustain));        // D4
+            notes.Add(N(0, 69, 32, 16, 72, Articulation.Sustain));        // A4
+            // Bar 4: a divisi slur to close.
+            notes.Add(N(0, 62, 48, 16, 80, Articulation.Legato));         // D4
+            notes.Add(N(0, 65, 48, 16, 76, Articulation.Legato));         // F4
             score.Notes = notes.ToArray();
             return score;
         }

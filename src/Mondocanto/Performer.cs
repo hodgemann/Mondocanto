@@ -32,7 +32,13 @@ namespace Mondocanto
         /// keys early to make a leap. The pedal keeps a pedaled note ringing.
         /// </summary>
         Hands = 128,
-        All = Rubato | Roll | Lead | Voicing | Tenuto | Agogic | Breath | Hands,
+        /// <summary>
+        /// The string section's bow: a bow change the page asks faster than the bow can stroke and
+        /// reverse arrives late, and the lateness carries. Slurred notes share a bow; a passage the
+        /// bow can manage is left as written.
+        /// </summary>
+        Bowing = 256,
+        All = Rubato | Roll | Lead | Voicing | Tenuto | Agogic | Breath | Hands | Bowing,
     }
 
     /// <summary>How to read a score. Expression 0 is the page. Intensity chooses which voices enter.</summary>
@@ -522,18 +528,32 @@ namespace Mondocanto
             // their spans. The release before a leap waits until after the tails, so a legato
             // or accent tail is cut too.
             bool hands = plan.Expression > 0 && (plan.Gestures & HouseGestures.Hands) != 0;
-            long handAmount = (long)((System.Numerics.BigInteger)plan.Expression * response / 100);
+            long amount = (long)((System.Numerics.BigInteger)plan.Expression * response / 100);
             HandPlan? handPlan = null;
             bool[] pedaled = new bool[work.Count];
             for (int i = 0; i < work.Count; i++) pedaled[i] = work[i].Pedaled;
             int[] leapOf = Array.Empty<int>();
             List<HandPerformer.Leap> leaps = new List<HandPerformer.Leap>();
-            if (hands && handAmount > 0)
+            if (hands && amount > 0)
             {
                 handPlan = HandPlanner.Plan(score);
-                if (!HandPerformer.Shift(realized, pedaled, handPlan, plan.SampleRate, handAmount, out leapOf, out leaps))
+                if (!HandPerformer.Shift(realized, pedaled, handPlan, plan.SampleRate, amount, out leapOf, out leaps))
                 {
                     issues.Add("music.hand: the hand timing does not fit in 64-bit sample time");
+                    return new Realization();
+                }
+            }
+
+            // The bow moves strings attacks after the hands and before the agogic tails measure
+            // their spans, so a late bow change keeps the note's length and the tail follows it.
+            bool bowing = plan.Expression > 0 && (plan.Gestures & HouseGestures.Bowing) != 0;
+            BowPlan? bowPlan = null;
+            if (bowing && amount > 0)
+            {
+                bowPlan = BowPlanner.Plan(score);
+                if (!BowPerformer.Shift(realized, notes, bowPlan, plan.SampleRate, amount))
+                {
+                    issues.Add("music.bow: the bow timing does not fit in 64-bit sample time");
                     return new Realization();
                 }
             }
@@ -565,7 +585,7 @@ namespace Mondocanto
                 }
             }
 
-            if (handPlan != null) HandPerformer.Release(realized, pedaled, handPlan, leapOf, leaps, handAmount);
+            if (handPlan != null) HandPerformer.Release(realized, pedaled, handPlan, leapOf, leaps, amount);
 
             if (plan.Expression > 0 && (plan.Gestures & HouseGestures.Breath) != 0)
                 Breathe(realized, phrases, plan, response);

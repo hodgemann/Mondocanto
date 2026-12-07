@@ -126,6 +126,15 @@ namespace Mondocanto
         public const int ReachRollMs = 60;
 
         /// <summary>
+        /// The shortest time between two separate-bow attacks of one string player, in milliseconds
+        /// of page time: the bow needs this long to stroke and reverse. A house guideline, not a law
+        /// of the body: tempo, dynamic and the player's bowing change it. A faster passage is
+        /// reported and, with the Bowing gesture, arrives late. Slurred (legato) notes share a bow
+        /// and need no reversal. This is physical time; it does not scale with expression.
+        /// </summary>
+        public const int BowChangeMs = 120;
+
+        /// <summary>
         /// The longest a horn line sounds on one breath, in milliseconds of page time. A house
         /// guideline, not a law of the body: register, dynamic and player change it. A longer line
         /// without a rest of <see cref="HornCatchBreathMs"/> is reported.
