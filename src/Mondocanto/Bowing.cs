@@ -230,5 +230,149 @@ namespace Mondocanto
             }
             return true;
         }
+
+        /// <summary>
+        /// Re-enforces the bow interval across a bar-line join. The join clamps a pending note the
+        /// new reading wanted before the bar to the bar line, which can leave the next separate bow
+        /// of its desk closer than the new reading's interval (or overlapping). This walks each
+        /// desk's kept notes in written order and pushes the ones from the bar on back out to the
+        /// interval, carrying the lateness as <see cref="Shift"/> does. Each desk is seeded with its
+        /// last sounded attack — even a note the join dropped because it finished before the bar —
+        /// and a slur carries its predecessor's clamp displacement so the stroke keeps the fresh
+        /// reading's spacing and order. A join the bow already manages is left untouched.
+        /// </summary>
+        public static bool Rejoin(List<ScheduledNote> kept, ScheduledNote[] before, Realization made, long shift,
+            ScoreNote[] notes, BowPlan plan, int sampleRate, long amount, long barAt)
+        {
+            long need = (long)((BigInteger)HouseStyle.BowChangeMs * sampleRate * amount / 1000 / 1000);
+            // The fresh reading's attack per written index: a clamped note's displacement from it is
+            // the stroke's delay, which a slur carries.
+            var fresh = new Dictionary<int, long>();
+            // The bow's sounding span (its end before the agogic tail, less its attack): a clamp or a
+            // push moves attack and end together, so the span survives and the bow end follows the attack.
+            var bowSpan = new Dictionary<int, long>();
+            for (int n = 0; n < made.Notes.Length; n++)
+            {
+                RealizedNote note = made.Notes[n];
+                if (fresh.ContainsKey(note.Index)) continue;
+                fresh[note.Index] = note.StartSample + shift;
+                bowSpan[note.Index] = note.BowEndSample - note.StartSample;
+            }
+            var byDesk = new List<List<int>>();
+            for (int d = 0; d < plan.Desks; d++) byDesk.Add(new List<int>());
+            for (int k = 0; k < kept.Count; k++)
+            {
+                if (kept[k].Timbre != Timbre.Strings) continue;
+                int desk = plan.Desk[kept[k].Index];
+                if (desk >= 0 && desk < plan.Desks) byDesk[desk].Add(k);
+            }
+            // Seed each desk with its last sounded attack, including notes the join dropped because
+            // they finished before the bar: the first bow after the bar still measures from it.
+            var seedAttack = new long[plan.Desks];
+            var seedEnd = new long[plan.Desks];
+            var seedNote = new int[plan.Desks];
+            for (int d = 0; d < plan.Desks; d++) { seedAttack[d] = -1; seedNote[d] = -1; }
+            for (int i = 0; i < before.Length; i++)
+            {
+                ScheduledNote note = before[i];
+                if (note.Timbre != Timbre.Strings || note.StartSample >= barAt) continue;
+                // A note left silent never sounded, so it is no anchor for the next bow.
+                if (note.EndSample <= note.StartSample) continue;
+                int desk = plan.Desk[note.Index];
+                if (desk < 0 || desk >= plan.Desks) continue;
+                if (note.StartSample > seedAttack[desk])
+                {
+                    seedAttack[desk] = note.StartSample;
+                    seedEnd[desk] = note.EndSample;
+                    seedNote[desk] = note.Index;
+                }
+            }
+            for (int d = 0; d < plan.Desks; d++)
+            {
+                List<int> line = byDesk[d];
+                // Written order (tick, then pitch, then index), as the bow reads the page.
+                line.Sort(delegate (int a, int b)
+                {
+                    int cmp = notes[kept[a].Index].Start.CompareTo(notes[kept[b].Index].Start);
+                    if (cmp != 0) return cmp;
+                    cmp = notes[kept[a].Index].Pitch.CompareTo(notes[kept[b].Index].Pitch);
+                    return cmp != 0 ? cmp : kept[a].Index.CompareTo(kept[b].Index);
+                });
+                long lastAttack = seedAttack[d], lastEnd = seedEnd[d];
+                int lastNote = seedNote[d];
+                foreach (int k in line)
+                {
+                    ScheduledNote note = kept[k];
+                    if (note.StartSample < barAt)
+                    {
+                        // Already sounded: a fixed anchor the next bow measures from.
+                        lastAttack = note.StartSample;
+                        lastEnd = note.EndSample;
+                        lastNote = note.Index;
+                        continue;
+                    }
+                    long delay = 0;
+                    if (lastNote >= 0)
+                    {
+                        if (BowPlanner.Slurred(notes[lastNote], notes[note.Index]))
+                        {
+                            // A slur keeps the fresh reading's spacing from its predecessor's real
+                            // attack, carrying the clamp displacement as part of the stroke's delay.
+                            // It sits at that spacing whether the join left it early or late, but never
+                            // before the bar it was kept from.
+                            long freshPrev = fresh.TryGetValue(lastNote, out long fp) ? fp : lastAttack;
+                            long freshCur = fresh.TryGetValue(note.Index, out long fc) ? fc : note.StartSample;
+                            long gap = freshCur > freshPrev ? freshCur - freshPrev : 0;
+                            long target = Add(lastAttack, gap);
+                            if (target < barAt) target = barAt;
+                            delay = target - note.StartSample;
+                        }
+                        else
+                        {
+                            long earliest = Add(lastAttack, Math.Max(1L, need));
+                            if (lastEnd > earliest) earliest = lastEnd;
+                            if (note.StartSample < earliest) delay = earliest - note.StartSample;
+                        }
+                    }
+                    if (delay != 0)
+                    {
+                        if (delay > 0)
+                        {
+                            // An attack or sounding end the bow cannot represent is a timing issue, not
+                            // a silent pile at the end of time.
+                            if (note.StartSample > long.MaxValue - delay || note.EndSample > long.MaxValue - delay) return false;
+                            note.StartSample += delay;
+                            note.EndSample += delay;
+                            note.DecayEndSample = Add(note.DecayEndSample, delay);
+                            note.UndampedEndSample = Add(note.UndampedEndSample, delay);
+                        }
+                        else
+                        {
+                            // Pulled back to the stroke's spacing; the target is at or after the bar,
+                            // so the attack and the ends stay in representable time.
+                            note.StartSample += delay;
+                            note.EndSample += delay;
+                            note.DecayEndSample += delay;
+                            note.UndampedEndSample += delay;
+                        }
+                        if (note.EndSample <= note.StartSample) note.EndSample = Add(note.StartSample, 1);
+                        if (note.DecayEndSample < note.EndSample) note.DecayEndSample = note.EndSample;
+                        kept[k] = note;
+                    }
+                    lastAttack = kept[k].StartSample;
+                    // The bow reverses at the end as it read it (before the agogic tail), carried with
+                    // the attack; a note the fresh reading does not name keeps its sounding end.
+                    lastEnd = bowSpan.TryGetValue(note.Index, out long span) ? Add(lastAttack, span) : kept[k].EndSample;
+                    lastNote = note.Index;
+                }
+            }
+            return true;
+        }
+
+        /// <summary>A sum that saturates at the end of 64-bit time, like a ring tail, instead of overflowing.</summary>
+        private static long Add(long a, long b)
+        {
+            return a > long.MaxValue - b ? long.MaxValue : a + b;
+        }
     }
 }

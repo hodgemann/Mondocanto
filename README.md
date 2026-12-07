@@ -215,16 +215,19 @@ as written. With the Bowing gesture, at expression 100 and level 0:
   the bow to stroke and reverse, and the lateness carries — the next attack measures from where
   the bow really is, so an impossible run drifts behind until the music gives the bow time. A
   desk's attacks never change order, and a passage the bow can manage is left exactly as written.
+- **Across a bar-line join.** An intensity change re-reads the piece and clamps a pending note the
+  new reading wanted before the bar to the bar line. The bow interval is then re-enforced across
+  the join: the clamped note and the bows after it keep the new reading's spacing and never
+  overlap, the lateness carries as before, and a note that already sounded keeps its attack as the
+  bow's anchor. A join the bow already manages is left untouched.
+- **Into the breath.** The breath lift opens silence before a phrase entrance across the whole
+  section. A note the bow has carried to that entrance or past it cannot stop before a phrase that
+  has already begun, so it is left silent rather than sounding into another desk's entrance.
 
 The bow change scales with expression and the intensity response, like the other gestures, from
 nothing at expression 0. A bow change whose written time may fit within the rounding of a tempo
-mark is not reported.
-
-Two interactions are not yet resolved, both narrow and shared with the other gestures: a bar-line
-intensity change clamps a pending note to the bar without re-enforcing the bow interval across it,
-so the first bow change after a join can be tighter than the new reading asks (attacks stay in
-order); and the breath lift is per voice, so a bow-delayed note of one desk can sound briefly into
-another desk's phrase entrance. Neither moves a shipped piece.
+mark is not reported. Neither the join re-spacing nor the breath lift moves a shipped piece: their
+strings are slurred, so the bow is identity on them.
 
 ### Instruments
 

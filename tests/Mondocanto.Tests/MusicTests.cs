@@ -2176,6 +2176,120 @@ public class BreathTests
         }
         Assert.That(peak, Is.GreaterThan(0.01f));
     }
+
+    [Test]
+    public void A_Bow_Delayed_Note_Does_Not_Sound_Into_Another_Desks_Phrase_Entrance()
+    {
+        // 300 bpm, four ticks per quarter, 10 kHz: one tick is 500 samples. Desk 0 plays a fast
+        // separate-bow run (ticks 0-5) that the bow carries late; desk 1 enters at tick 5 with the
+        // new phrase. The lift opens silence before the section's earliest entrance (desk 1), so a
+        // desk-0 note the bow has carried to that entrance or past it must not sound into it.
+        var score = new Score
+        {
+            Id = "desks",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 300,
+            LengthTicks = 16,
+            Voices = new[] { new Voice { Id = "strings", Timbre = Timbre.Strings } },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 5 }, new PhraseMark { Start = 5, End = 16 } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 1, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 2, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 3, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 4, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 5, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 69, Start = 5, Duration = 4, Velocity = 80 },
+            },
+        };
+        Realization made = Play(score, Plan(100, HouseGestures.Bowing | HouseGestures.Breath, rate: 10000));
+        // Desk 1's entrance is the section's earliest attack from tick 5 on: the lift's anchor.
+        RealizedNote entrance = made.Notes.Single(n => n.Index == 6);
+        long anchor = entrance.StartSample;
+        Assert.That(anchor, Is.EqualTo(2500));
+        // The bow has carried desk 0's ticks 3 and 4 past the entrance.
+        Assert.That(made.Notes.Single(n => n.Index == 3).StartSample, Is.GreaterThanOrEqualTo(anchor));
+        Assert.That(made.Notes.Single(n => n.Index == 4).StartSample, Is.GreaterThanOrEqualTo(anchor));
+        // No note written before the entrance may sound at or after it: a sounding pre-entrance
+        // note ends by the anchor, and one the bow has overtaken is silent.
+        foreach (RealizedNote note in made.Notes)
+        {
+            if (note.Tick >= 5) continue;
+            if (note.EndSample > note.StartSample)
+                Assert.That(note.EndSample, Is.LessThanOrEqualTo(anchor), "note " + note.Index + " sounds into the entrance");
+        }
+    }
+
+    [Test]
+    public void A_Silenced_Note_Does_Not_Extend_The_Piece()
+    {
+        // Desk 0's run is carried late; the note at tick 4 is silenced by the lift at the tick-5
+        // entrance. Its late attack must not add trailing silence to the piece's sounding length.
+        var score = new Score
+        {
+            Id = "silence-length",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 300,
+            LengthTicks = 6,
+            Voices = new[] { new Voice { Id = "strings", Timbre = Timbre.Strings } },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 5 }, new PhraseMark { Start = 5, End = 6 } },
+            Notes = new[]
+            {
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 0, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 1, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 2, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 3, Duration = 1, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 62, Start = 4, Duration = 2, Velocity = 80 },
+                new ScoreNote { Voice = 0, Pitch = 69, Start = 5, Duration = 1, Velocity = 80 },
+            },
+        };
+        Realization made = Play(score, Plan(100, HouseGestures.Bowing | HouseGestures.Breath, rate: 10000));
+        // The written and audible end is tick 6 (3000 samples); the silenced tick-4 attack is later.
+        Assert.That(made.Notes.Single(n => n.Index == 4).EndSample, Is.EqualTo(made.Notes.Single(n => n.Index == 4).StartSample));
+        Assert.That(made.LengthSamples, Is.EqualTo(3000));
+    }
+
+    [Test]
+    public void A_Join_Does_Not_Push_A_Breath_Cut_Note_Into_The_Entrance()
+    {
+        // Desk 0 runs separate bows through tick 20; desk 1 enters at tick 20 with the new phrase.
+        // A 0->3 re-reading clamps the pending notes and the bow re-spacing pushes them late; the
+        // breath lift must still hold against the joined attacks, not the fresh reading's.
+        var notes = new ScoreNote[22];
+        for (int i = 0; i <= 20; i++)
+            notes[i] = new ScoreNote { Voice = 0, Pitch = 62, Start = i, Duration = 1, Velocity = 80 };
+        notes[21] = new ScoreNote { Voice = 0, Pitch = 69, Start = 20, Duration = 4, Velocity = 80 };
+        var score = new Score
+        {
+            Id = "join-breath",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 300,
+            LengthTicks = 32,
+            Voices = new[] { new Voice { Id = "strings", Timbre = Timbre.Strings } },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 20 }, new PhraseMark { Start = 20, End = 32 } },
+            Notes = notes,
+        };
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.Bowing | HouseGestures.Breath });
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(3);
+        conductor.Mix(new float[7901], 1, 1f);
+        long anchor = 0;
+        foreach (ScheduledNote note in conductor.Scheduled())
+            if (note.Index == 21) anchor = note.StartSample;
+        Assert.That(anchor, Is.EqualTo(10000));
+        foreach (ScheduledNote note in conductor.Scheduled())
+        {
+            if (note.Timbre != Timbre.Strings || note.Tick >= 20) continue;
+            if (note.EndSample > note.StartSample)
+                Assert.That(note.EndSample, Is.LessThanOrEqualTo(anchor), "note " + note.Index + " sounds into the entrance after the join");
+        }
+    }
 }
 
 public class HandTests
@@ -3104,6 +3218,274 @@ public class BowingTests
         score.Divisions = int.MaxValue;
         Assert.That(Check(score).Single(),
             Is.EqualTo("music.bow: the written time does not fit in 64-bit microseconds; bow changes are not checked"));
+    }
+
+    [Test]
+    public void A_Bar_Line_Join_Re_Enforces_The_Bow_Interval_Across_It()
+    {
+        // 300 bpm, four ticks per quarter, 10 kHz: one tick is 500 samples, a bar (16 ticks) is
+        // 8000. One desk plays a separate-bow note every tick. At level 0 the bow needs 1200 samples
+        // a change, so the run drifts late and the notes written at ticks 7-15 have not sounded by
+        // the bar. Reading them at level 3 (a 778-sample bow) wants several of them before the bar;
+        // the join clamps each to the bar line, and the bow interval must be re-enforced across it.
+        var notes = new ScoreNote[21];
+        for (int i = 0; i < notes.Length; i++)
+            notes[i] = new ScoreNote { Voice = 0, Pitch = 62, Start = i, Duration = 1, Velocity = 80 };
+        Score score = Strings(notes);
+        score.LengthTicks = 32;
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.Bowing });
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(3);
+        conductor.Mix(new float[7901], 1, 1f);
+        Assert.That(conductor.Plan.IntensityLevel, Is.EqualTo(3));
+        // The new reading's bow interval: 120 ms at expression 100, response 649.
+        long need = (long)((System.Numerics.BigInteger)HouseStyle.BowChangeMs * 10000
+            * (100 * HouseStyle.IntensityResponse(3) / 100) / 1000 / 1000);
+        var desk = new List<ScheduledNote>();
+        foreach (ScheduledNote note in conductor.Scheduled())
+            if (note.Timbre == Timbre.Strings) desk.Add(note);
+        desk.Sort(delegate (ScheduledNote a, ScheduledNote b) { return a.Index.CompareTo(b.Index); });
+        // Notes 0-6 finished sounding before the bar and have played; the join keeps the pending
+        // notes written before the bar (7-15) and the new reading's notes from the bar on (16-20).
+        Assert.That(desk.Count, Is.EqualTo(14));
+        Assert.That(desk[0].Index, Is.EqualTo(7));
+        for (int k = 1; k < desk.Count; k++)
+        {
+            Assert.That(desk[k].StartSample, Is.GreaterThanOrEqualTo(desk[k - 1].StartSample + need),
+                "bow change into note " + desk[k].Index);
+            Assert.That(desk[k].StartSample, Is.GreaterThanOrEqualTo(desk[k - 1].EndSample),
+                "desk overlap into note " + desk[k].Index);
+        }
+    }
+
+    [Test]
+    public void A_Join_The_Bow_Manages_Leaves_The_Slur_As_Written()
+    {
+        // A contiguous legato slur is one bow: no reversal, no delay. Re-reading it at a bar line
+        // must leave every attack exactly as written, so the re-spacing is a no-op on it.
+        var notes = new ScoreNote[6];
+        for (int i = 0; i < notes.Length; i++)
+            notes[i] = new ScoreNote { Voice = 0, Pitch = 62 + i, Start = i * 4, Duration = 4, Velocity = 80, Articulation = Articulation.Legato };
+        Score score = Strings(notes);
+        score.LengthTicks = 32;
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.Bowing });
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(3);
+        conductor.Mix(new float[7901], 1, 1f);
+        foreach (ScheduledNote note in conductor.Scheduled())
+        {
+            if (note.Timbre != Timbre.Strings) continue;
+            Assert.That(note.StartSample, Is.EqualTo(note.Tick * 500), "attack of note " + note.Index);
+        }
+    }
+
+    [Test]
+    public void The_First_Bow_After_The_Bar_Waits_For_The_Desks_Last_Sounded_Attack()
+    {
+        // Ticks 10-12 finish sounding before the bar and the join drops them, but the first bow
+        // from the bar on must still keep the interval from the desk's last sounded attack.
+        Score score = Strings(At(62, 10, 1), At(62, 11, 1), At(62, 12, 1), At(62, 16, 1));
+        score.LengthTicks = 32;
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.Bowing });
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(3);
+        conductor.Mix(new float[7901], 1, 1f);
+        ScheduledNote next = default;
+        foreach (ScheduledNote note in conductor.Scheduled())
+            if (note.Timbre == Timbre.Strings && note.Index == 3) next = note;
+        // Tick 12 sounded at 7400; the level-3 bow (778 samples) puts the next attack at 8178+.
+        Assert.That(next.StartSample, Is.GreaterThanOrEqualTo(8178));
+    }
+
+    [Test]
+    public void A_Clamped_Slur_Keeps_Its_Order_And_Spacing()
+    {
+        // Tick 7 is a separate bow; tick 8 is a lower-pitched legato slurred into it. Both clamp to
+        // the bar line. The slur must keep the fresh reading's spacing and stay after its predecessor.
+        var notes = new ScoreNote[21];
+        for (int i = 0; i < notes.Length; i++)
+            notes[i] = new ScoreNote { Voice = 0, Pitch = 62, Start = i, Duration = 1, Velocity = 80 };
+        notes[8].Pitch = 60;
+        notes[8].Articulation = Articulation.Legato;
+        Score score = Strings(notes);
+        score.LengthTicks = 32;
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.Bowing });
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(3);
+        conductor.Mix(new float[7901], 1, 1f);
+        ScheduledNote prev = default, slur = default;
+        foreach (ScheduledNote note in conductor.Scheduled())
+        {
+            if (note.Index == 7) prev = note;
+            if (note.Index == 8) slur = note;
+        }
+        Assert.That(slur.StartSample, Is.GreaterThan(prev.StartSample), "the slur keeps its order and spacing");
+    }
+
+    [Test]
+    public void A_Clean_Join_Does_Not_Re_Space_An_Agogic_Tail()
+    {
+        // An accented note from the bar on has an agogic tail; the bow read it before the tail, so
+        // a clean join (nothing clamped) must leave its successor where the standalone reading does.
+        Score score = Strings(At(62, 20, 4, Articulation.Accent), At(62, 24, 1));
+        score.LengthTicks = 32;
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.Bowing | HouseGestures.Agogic });
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(3);
+        conductor.Mix(new float[7901], 1, 1f);
+        Realization standalone = Play(score, Plan(100, HouseGestures.Bowing | HouseGestures.Agogic, level: 3, rate: 10000));
+        long wanted = Written(standalone, 1).StartSample;
+        ScheduledNote joined = default;
+        foreach (ScheduledNote note in conductor.Scheduled())
+            if (note.Index == 1) joined = note;
+        Assert.That(joined.StartSample, Is.EqualTo(wanted));
+    }
+
+    [Test]
+    public void An_Unrepresentable_Bow_Is_A_Failure_Not_A_Silent_Pile()
+    {
+        // Two separate bows of one desk near the end of 64-bit time: the 1200-sample interval cannot
+        // fit after the first attack. Rejoin must report it, not saturate both bows onto the last sample.
+        var notes = new[]
+        {
+            new ScoreNote { Voice = 0, Pitch = 62, Start = 0, Duration = 1, Velocity = 80 },
+            new ScoreNote { Voice = 0, Pitch = 64, Start = 1, Duration = 1, Velocity = 80 },
+        };
+        var plan = new BowPlan { Desk = new[] { 0, 0 }, Desks = 1 };
+        long barAt = long.MaxValue - 1000;
+        var kept = new List<ScheduledNote>
+        {
+            new ScheduledNote { Index = 0, Voice = 0, Pitch = 62, Timbre = Timbre.Strings, StartSample = barAt, EndSample = barAt + 500, DecayEndSample = barAt + 500, UndampedEndSample = barAt + 500 },
+            new ScheduledNote { Index = 1, Voice = 0, Pitch = 64, Timbre = Timbre.Strings, StartSample = barAt + 500, EndSample = barAt + 1000, DecayEndSample = barAt + 1000, UndampedEndSample = barAt + 1000 },
+        };
+        var made = new Realization
+        {
+            Notes = new[]
+            {
+                new RealizedNote { Index = 0, StartSample = barAt, EndSample = barAt + 500, BowEndSample = barAt + 500 },
+                new RealizedNote { Index = 1, StartSample = barAt + 500, EndSample = barAt + 1000, BowEndSample = barAt + 1000 },
+            },
+        };
+        // 120 ms at 10 kHz and amount 1000 is a 1200-sample bow interval.
+        bool fits = BowPerformer.Rejoin(kept, Array.Empty<ScheduledNote>(), made, 0, notes, plan, 10000, 1000, barAt);
+        Assert.That(fits, Is.False);
+    }
+
+    [Test]
+    public void A_Pushed_Bow_Carries_Its_Undamped_End()
+    {
+        // The join clamps and re-spaces these bows late; a strings note's undamped end is its
+        // sounding end, so it must move with the attack, not stay behind for a later join to misread.
+        var notes = new ScoreNote[21];
+        for (int i = 0; i < notes.Length; i++)
+            notes[i] = new ScoreNote { Voice = 0, Pitch = 62, Start = i, Duration = 1, Velocity = 80 };
+        Score score = Strings(notes);
+        score.LengthTicks = 32;
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.Bowing });
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(3);
+        conductor.Mix(new float[7901], 1, 1f);
+        foreach (ScheduledNote note in conductor.Scheduled())
+        {
+            if (note.Timbre != Timbre.Strings) continue;
+            Assert.That(note.UndampedEndSample, Is.EqualTo(note.EndSample), "undamped end of note " + note.Index);
+        }
+    }
+
+    [Test]
+    public void A_Zero_Response_Join_Still_Keeps_The_Bows_In_Order()
+    {
+        // At a high enough intensity the response rounds to zero, but the join still clamps the old
+        // reading's late bows onto the bar line; they must keep their written order and not overlap.
+        var notes = new ScoreNote[21];
+        for (int i = 0; i < notes.Length; i++)
+            notes[i] = new ScoreNote { Voice = 0, Pitch = 62, Start = i, Duration = 1, Velocity = 80 };
+        notes[8].Pitch = 60;
+        Score score = Strings(notes);
+        score.LengthTicks = 32;
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.Bowing });
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(6000);
+        conductor.Mix(new float[7901], 1, 1f);
+        Assert.That(HouseStyle.IntensityResponse(6000), Is.EqualTo(0));
+        var desk = new List<ScheduledNote>();
+        foreach (ScheduledNote note in conductor.Scheduled())
+            if (note.Timbre == Timbre.Strings) desk.Add(note);
+        desk.Sort(delegate (ScheduledNote a, ScheduledNote b) { return a.Index.CompareTo(b.Index); });
+        for (int k = 1; k < desk.Count; k++)
+        {
+            Assert.That(desk[k].StartSample, Is.GreaterThanOrEqualTo(desk[k - 1].StartSample), "order into note " + desk[k].Index);
+            Assert.That(desk[k].StartSample, Is.GreaterThanOrEqualTo(desk[k - 1].EndSample), "overlap into note " + desk[k].Index);
+        }
+    }
+
+    [Test]
+    public void A_Joined_Silent_Note_Does_Not_Extend_The_Piece()
+    {
+        // The breath silences desk-0 notes past the tick-20 entrance; the conductor must end with the
+        // audible music (tick 21), not run on to a silenced note's late attack.
+        var notes = new ScoreNote[21];
+        for (int i = 0; i <= 18; i++)
+            notes[i] = new ScoreNote { Voice = 0, Pitch = 62, Start = i, Duration = 1, Velocity = 80 };
+        notes[19] = new ScoreNote { Voice = 0, Pitch = 62, Start = 19, Duration = 2, Velocity = 80 };
+        notes[20] = new ScoreNote { Voice = 0, Pitch = 69, Start = 20, Duration = 1, Velocity = 80 };
+        var score = new Score
+        {
+            Id = "join-silence-length",
+            Divisions = 4,
+            BeatsPerBar = 4,
+            TempoBpm = 300,
+            LengthTicks = 21,
+            Voices = new[] { new Voice { Id = "strings", Timbre = Timbre.Strings } },
+            Phrases = new[] { new PhraseMark { Start = 0, End = 20 }, new PhraseMark { Start = 20, End = 21 } },
+            Notes = notes,
+        };
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.Bowing | HouseGestures.Breath });
+        conductor.HoldAtPieceEnd = true;
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(3);
+        conductor.Mix(new float[20000], 1, 1f);
+        Assert.That(conductor.Position, Is.EqualTo(10500));
+    }
+
+    [Test]
+    public void A_Held_Predecessor_Keeps_The_Slur_At_Its_Stroke_Spacing()
+    {
+        // Reading 3 -> 0 holds the tick-10 bow at its level-3 attack (7780). The legato tick 11 is
+        // slurred into it, so it belongs one 500-sample stroke gap later (8280), not at the late
+        // position the fresh level-0 run would give it.
+        var notes = new ScoreNote[12];
+        for (int i = 0; i < notes.Length; i++)
+            notes[i] = new ScoreNote { Voice = 0, Pitch = 62, Start = i, Duration = 1, Velocity = 80 };
+        notes[11].Articulation = Articulation.Legato;
+        Score score = Strings(notes);
+        score.LengthTicks = 32;
+        var rotation = new Rotation();
+        rotation.Add(score);
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 3, 100, 10000) { Gestures = HouseGestures.Bowing });
+        conductor.Mix(new float[100], 1, 1f);
+        conductor.SetIntensity(0);
+        conductor.Mix(new float[7901], 1, 1f);
+        ScheduledNote slur = default;
+        foreach (ScheduledNote note in conductor.Scheduled())
+            if (note.Index == 11) slur = note;
+        Assert.That(slur.StartSample, Is.EqualTo(8280));
     }
 }
 

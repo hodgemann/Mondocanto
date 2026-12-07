@@ -79,6 +79,11 @@ namespace Mondocanto
         public long BreathPerMille;
         /// <summary>The sounding end before a restrike of the same piano key damped it.</summary>
         public long UndampedEndSample;
+        /// <summary>
+        /// The sounding end as the bow read it, before the agogic tail lengthens it. The bow reverses
+        /// at this end, not at the tail the finger holds past it.
+        /// </summary>
+        public long BowEndSample;
     }
 
     /// <summary>One performance of a score, in sample indexes measured from the start of the piece.</summary>
@@ -558,6 +563,10 @@ namespace Mondocanto
                 }
             }
 
+            // The bow's sounding end, before the agogic tail lengthens it: a join re-spaces the bow
+            // from this end, as the bow read it, not from the tail the finger holds past it.
+            for (int i = 0; i < realized.Length; i++) realized[i].BowEndSample = realized[i].EndSample;
+
             // Legato overlap and agogic accents live in sample time: a tick-space percentage
             // truncates to nothing on short notes. The finger or bow holds past the written
             // release, so the tail overlaps the next onset; a same-pitch restrike still damps
@@ -619,8 +628,9 @@ namespace Mondocanto
             }
             long lengthAt = nominal <= maxTick ? nominal : maxTick;
             long length = tickSample[(int)lengthAt];
+            // A note the breath left silent sounds nothing, so its late attack adds no trailing length.
             for (int i = 0; i < realized.Length; i++)
-                if (realized[i].EndSample > length) length = realized[i].EndSample;
+                if (realized[i].EndSample > realized[i].StartSample && realized[i].EndSample > length) length = realized[i].EndSample;
             int barStarts = (int)(nominal / barTicks) + (nominal % barTicks != 0 ? 1 : 0);
             if (barStarts > bars) barStarts = bars;
             return new Realization { Notes = realized, BarSamples = barSamples, LengthSamples = length, BarStarts = barStarts };
@@ -676,11 +686,93 @@ namespace Mondocanto
                         for (int p = 0; p < i; p++)
                         {
                             if (realized[p].Voice != voice) continue;
+                            // The bow may have carried a note to the entrance or past it. It cannot
+                            // stop before a phrase that has already begun, so it does not sound into
+                            // it: the section has breathed, and the late note is left silent.
+                            if (realized[p].StartSample >= anchor)
+                            {
+                                realized[p].EndSample = realized[p].StartSample;
+                                realized[p].DecayEndSample = realized[p].StartSample;
+                                continue;
+                            }
                             long floor = realized[p].StartSample + 1;
                             long newEnd = cut < floor ? floor : (long)cut;
                             if (newEnd >= realized[p].EndSample) continue;
                             realized[p].EndSample = newEnd;
                             realized[p].DecayEndSample = newEnd;
+                        }
+                    }
+                }
+                i = end;
+            }
+        }
+
+        /// <summary>
+        /// The breath lift again, against the attacks a bar-line join actually left. The join clamps
+        /// pending notes to the bar and the bow re-spacing pushes them late, so the lift the fresh
+        /// reading cut can be undone; this re-cuts it on the joined schedule. Only notes from the bar
+        /// on are touched — a held note keeps the end the join spliced for it.
+        /// </summary>
+        internal static void BreatheJoined(List<ScheduledNote> kept, PhraseMark[] phrases, PerformancePlan plan, int response, long barAt)
+        {
+            long amount = (long)((System.Numerics.BigInteger)plan.Expression * response / 100);
+            if (amount <= 0) return;
+            var order = new List<int>(kept.Count);
+            for (int k = 0; k < kept.Count; k++) order.Add(k);
+            // Written order (tick, pitch, voice, index), as the breath reads the page.
+            order.Sort(delegate (int a, int b)
+            {
+                ScheduledNote na = kept[a], nb = kept[b];
+                int cmp = na.Tick.CompareTo(nb.Tick);
+                if (cmp != 0) return cmp;
+                cmp = na.Pitch.CompareTo(nb.Pitch);
+                if (cmp != 0) return cmp;
+                cmp = na.Voice.CompareTo(nb.Voice);
+                return cmp != 0 ? cmp : na.Index.CompareTo(nb.Index);
+            });
+            var started = new Dictionary<int, HashSet<int>>();
+            int i = 0;
+            while (i < order.Count)
+            {
+                int end = i + 1;
+                while (end < order.Count && kept[order[end]].Tick == kept[order[i]].Tick) end++;
+                int winner = FindWinningPhrase(phrases, kept[order[i]].Tick);
+                if (winner >= 0)
+                {
+                    for (int a = i; a < end; a++)
+                    {
+                        ScheduledNote note = kept[order[a]];
+                        if (note.Timbre != Timbre.Strings && note.Timbre != Timbre.Horn) continue;
+                        int voice = note.Voice;
+                        HashSet<int>? seen;
+                        if (!started.TryGetValue(voice, out seen)) { seen = new HashSet<int>(); started[voice] = seen; }
+                        if (!seen.Add(winner)) continue;
+                        long anchor = long.MaxValue;
+                        for (int c = i; c < order.Count; c++)
+                            if (kept[order[c]].Voice == voice && kept[order[c]].StartSample < anchor) anchor = kept[order[c]].StartSample;
+                        int liftMs = note.Timbre == Timbre.Horn ? HouseStyle.BreathLiftMsHornAtExpression100
+                            : HouseStyle.BreathLiftMsStringsAtExpression100;
+                        System.Numerics.BigInteger lift = (System.Numerics.BigInteger)amount * plan.SampleRate * liftMs / 1000 / 1000;
+                        System.Numerics.BigInteger cut = anchor - lift;
+                        for (int p = 0; p < i; p++)
+                        {
+                            ScheduledNote prev = kept[order[p]];
+                            if (prev.Voice != voice || prev.StartSample < barAt) continue;
+                            if (prev.StartSample >= anchor)
+                            {
+                                prev.EndSample = prev.StartSample;
+                                prev.DecayEndSample = prev.StartSample;
+                                prev.UndampedEndSample = prev.StartSample;
+                                kept[order[p]] = prev;
+                                continue;
+                            }
+                            long floor = prev.StartSample + 1;
+                            long newEnd = cut < floor ? floor : (long)cut;
+                            if (newEnd >= prev.EndSample) continue;
+                            prev.EndSample = newEnd;
+                            prev.DecayEndSample = newEnd;
+                            prev.UndampedEndSample = newEnd;
+                            kept[order[p]] = prev;
                         }
                     }
                 }

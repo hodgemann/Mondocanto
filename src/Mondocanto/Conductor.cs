@@ -662,6 +662,39 @@ namespace Mondocanto
                 return;
             }
             List<ScheduledNote> kept = Join(before, made, shift, barAt, barTick, _plan.SampleRate, _plan.Expression <= 0);
+            // The join clamps pending notes to the bar line; re-enforce the bow interval across it
+            // so a desk's separate bows keep the new reading's spacing and never overlap, and hold
+            // the breath lift against the attacks the join actually left.
+            bool bowFits = true;
+            if (_plan.Expression > 0)
+            {
+                int response = HouseStyle.IntensityResponse(level);
+                long amount = (long)((System.Numerics.BigInteger)_plan.Expression * response / 100);
+                // Even an amount rounded to zero by a high intensity leaves the join's clamped bows
+                // piled on the bar line, so the re-spacing still runs to keep their order and gaps.
+                if ((_plan.Gestures & HouseGestures.Bowing) != 0)
+                    bowFits = BowPerformer.Rejoin(kept, before, made, shift, score.Notes ?? Array.Empty<ScoreNote>(), BowPlanner.Plan(score), _plan.SampleRate, amount, barAt);
+                if (bowFits && amount > 0 && (_plan.Gestures & HouseGestures.Breath) != 0)
+                    Performer.BreatheJoined(kept, score.Phrases ?? Array.Empty<PhraseMark>(), _plan, response, barAt);
+            }
+            if (!bowFits)
+            {
+                // A bow the join cannot represent in 64-bit time is a timing issue: only the held
+                // notes ring on, as for a reading that does not fit.
+                string timeIssue = TimeIssue(score, barAt);
+                _issues.Add(timeIssue);
+                if (_cues.Length > 0) _issueLog.Add(timeIssue);
+                var held = new List<ScheduledNote>();
+                for (int i = 0; i < before.Length; i++)
+                    if (before[i].StartSample < barAt && before[i].EndSample >= barAt) held.Add(before[i]);
+                _notes = held.ToArray();
+                long heldEnd = barAt;
+                for (int i = 0; i < _notes.Length; i++)
+                    if (_notes[i].EndSample > heldEnd) heldEnd = _notes[i].EndSample;
+                _end = heldEnd;
+                if (_barStarts > barIndex + 1) _barStarts = barIndex + 1;
+                return;
+            }
             kept.Sort(delegate (ScheduledNote a, ScheduledNote b)
             {
                 int cmp = a.StartSample.CompareTo(b.StartSample);
@@ -692,8 +725,9 @@ namespace Mondocanto
             // The reading's own bars begin again, after any cap an earlier failed reading set.
             _barStarts = made.BarStarts;
             long endSample = shift + made.LengthSamples;
+            // A note the breath left silent sounds nothing, so its late attack adds no trailing length.
             for (int i = 0; i < _notes.Length; i++)
-                if (_notes[i].EndSample > endSample) endSample = _notes[i].EndSample;
+                if (_notes[i].EndSample > _notes[i].StartSample && _notes[i].EndSample > endSample) endSample = _notes[i].EndSample;
             _end = endSample;
         }
 
