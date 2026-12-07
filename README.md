@@ -219,10 +219,22 @@ as written. With the Bowing gesture, at expression 100 and level 0:
   new reading wanted before the bar to the bar line. The bow interval is then re-enforced across
   the join: the clamped note and the bows after it keep the new reading's spacing and never
   overlap, the lateness carries as before, and a note that already sounded keeps its attack as the
-  bow's anchor. A join the bow already manages is left untouched.
+  bow's anchor. The anchor is the desk's last sounded attack and survives successive joins, even
+  when an earlier join dropped the note that finished before its bar; an older held note never
+  replaces a later one. A held note anchors the bow at its bow end — the sounding end before the
+  agogic tail — not at the tail the finger holds past it. A join the bow already manages is left
+  untouched. A bow clamped to the bar at the end of 64-bit time, whose sounding end no longer fits,
+  reports `conductor.time` rather than sounding a truncated stroke.
 - **Into the breath.** The breath lift opens silence before a phrase entrance across the whole
   section. A note the bow has carried to that entrance or past it cannot stop before a phrase that
-  has already begun, so it is left silent rather than sounding into another desk's entrance.
+  has already begun, so it is left silent rather than sounding into another desk's entrance. A held
+  note still releasing at the bar cannot be cut below its click-free release, so the entrance waits
+  out that release plus the lift. Only the breathing voice moves — its entrance and its later notes,
+  to keep the bow's spacing; a struck voice sharing the onset keeps its attack, so a lower-priority
+  struck voice there may speak first. A delay that would push a note past the end of 64-bit time
+  reports `conductor.time`. An entrance the bow still held pending has not breathed yet, so clamping
+  it to the bar still opens the lift. A return to an outer phrase after an inner one is no new
+  entrance: the voice already breathed it, even across successive joins.
 
 The bow change scales with expression and the intensity response, like the other gestures, from
 nothing at expression 0. A bow change whose written time may fit within the rounding of a tempo

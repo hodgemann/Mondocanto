@@ -693,6 +693,7 @@ namespace Mondocanto
                             {
                                 realized[p].EndSample = realized[p].StartSample;
                                 realized[p].DecayEndSample = realized[p].StartSample;
+                                realized[p].BowEndSample = realized[p].StartSample;
                                 continue;
                             }
                             long floor = realized[p].StartSample + 1;
@@ -700,6 +701,8 @@ namespace Mondocanto
                             if (newEnd >= realized[p].EndSample) continue;
                             realized[p].EndSample = newEnd;
                             realized[p].DecayEndSample = newEnd;
+                            // The bow cannot reverse later than the breath cut stops the note.
+                            if (realized[p].BowEndSample > newEnd) realized[p].BowEndSample = newEnd;
                         }
                     }
                 }
@@ -710,13 +713,18 @@ namespace Mondocanto
         /// <summary>
         /// The breath lift again, against the attacks a bar-line join actually left. The join clamps
         /// pending notes to the bar and the bow re-spacing pushes them late, so the lift the fresh
-        /// reading cut can be undone; this re-cuts it on the joined schedule. Only notes from the bar
-        /// on are touched — a held note keeps the end the join spliced for it.
+        /// reading cut can be undone; this re-cuts it on the joined schedule. A phrase the voice
+        /// already breathed before the bar is no new entrance, so a return to an outer phrase after an
+        /// inner one is left alone. A held note keeps the end the join spliced for it: it cannot be
+        /// cut below its click-free release, so the entrance waits out that release plus the lift.
+        /// Only the breathing voice moves — its entrance and its following notes, to keep the bow's
+        /// spacing; a struck voice sharing the onset keeps its attack. Returns false when the delay
+        /// would push a note past the end of 64-bit time.
         /// </summary>
-        internal static void BreatheJoined(List<ScheduledNote> kept, PhraseMark[] phrases, PerformancePlan plan, int response, long barAt)
+        internal static bool BreatheJoined(List<ScheduledNote> kept, PhraseMark[] phrases, PerformancePlan plan, int response, long barAt,
+            ScheduledNote[] before, Dictionary<int, HashSet<int>>? carry = null)
         {
             long amount = (long)((System.Numerics.BigInteger)plan.Expression * response / 100);
-            if (amount <= 0) return;
             var order = new List<int>(kept.Count);
             for (int k = 0; k < kept.Count; k++) order.Add(k);
             // Written order (tick, pitch, voice, index), as the breath reads the page.
@@ -730,7 +738,39 @@ namespace Mondocanto
                 cmp = na.Voice.CompareTo(nb.Voice);
                 return cmp != 0 ? cmp : na.Index.CompareTo(nb.Index);
             });
+            // The phrases each breathing voice already breathed before the bar: a return to one is no
+            // new entrance. Seed from the attacks that actually sounded before the bar, not the written
+            // page — an entrance the bow still held pending has not breathed yet, and the join clamps it
+            // to the bar, where its lift must still open.
+            // A phrase an earlier join's dropped entrance sounded is no longer in the schedule; the
+            // carry remembers it so a later return to it is still no new entrance.
             var started = new Dictionary<int, HashSet<int>>();
+            if (carry != null)
+                foreach (KeyValuePair<int, HashSet<int>> voice in carry) started[voice.Key] = new HashSet<int>(voice.Value);
+            var breathing = new Dictionary<int, bool>();
+            for (int k = 0; k < kept.Count; k++)
+                if (kept[k].Timbre == Timbre.Strings || kept[k].Timbre == Timbre.Horn) breathing[kept[k].Voice] = true;
+            foreach (int voice in breathing.Keys)
+                if (!started.ContainsKey(voice)) started[voice] = new HashSet<int>();
+            for (int n = 0; n < before.Length; n++)
+            {
+                ScheduledNote sounded = before[n];
+                if (sounded.Timbre != Timbre.Strings && sounded.Timbre != Timbre.Horn) continue;
+                if (sounded.StartSample >= barAt || sounded.EndSample <= sounded.StartSample) continue;
+                // Record the history even for a voice this reading excludes, so a later return to it
+                // still remembers the phrases it sounded.
+                if (!started.TryGetValue(sounded.Voice, out HashSet<int>? seen)) { seen = new HashSet<int>(); started[sounded.Voice] = seen; }
+                int winner = FindWinningPhrase(phrases, sounded.Tick);
+                if (winner >= 0) seen.Add(winner);
+            }
+            // Remember the sounded phrases for the next join, before the walk adds this join's onsets.
+            if (carry != null)
+            {
+                carry.Clear();
+                foreach (KeyValuePair<int, HashSet<int>> voice in started) carry[voice.Key] = new HashSet<int>(voice.Value);
+            }
+            // A lift rounded to zero cuts nothing, but the history above is still recorded.
+            if (amount <= 0) return true;
             int i = 0;
             while (i < order.Count)
             {
@@ -753,6 +793,41 @@ namespace Mondocanto
                         int liftMs = note.Timbre == Timbre.Horn ? HouseStyle.BreathLiftMsHornAtExpression100
                             : HouseStyle.BreathLiftMsStringsAtExpression100;
                         System.Numerics.BigInteger lift = (System.Numerics.BigInteger)amount * plan.SampleRate * liftMs / 1000 / 1000;
+                        // A held note still releasing at the bar cannot stop before its click-free
+                        // splice floor. The entrance waits out that release plus the lift, and the
+                        // breathing voice's later notes move with it so the bow's spacing holds. Only
+                        // the breathing voice moves: a struck voice sharing the onset keeps its attack.
+                        long entrance = anchor;
+                        for (int p = 0; p < i; p++)
+                        {
+                            ScheduledNote held = kept[order[p]];
+                            if (held.Voice != voice || held.StartSample >= barAt || held.EndSample <= held.StartSample) continue;
+                            System.Numerics.BigInteger wait = (System.Numerics.BigInteger)held.EndSample + lift;
+                            long until = wait > long.MaxValue ? long.MaxValue : (long)wait;
+                            if (until > entrance) entrance = until;
+                        }
+                        if (entrance > anchor)
+                        {
+                            long delta = entrance - anchor;
+                            for (int c = i; c < order.Count; c++)
+                            {
+                                int at = order[c];
+                                ScheduledNote move = kept[at];
+                                // Only the breathing voice's pending notes move; a note that already
+                                // sounded keeps its attack (the lead can place it in this suffix).
+                                if (move.Voice != voice || move.StartSample < barAt) continue;
+                                if (move.EndSample > long.MaxValue - delta || move.DecayEndSample > long.MaxValue - delta
+                                    || move.UndampedEndSample > long.MaxValue - delta)
+                                    return false;
+                                move.StartSample += delta;
+                                move.EndSample += delta;
+                                move.DecayEndSample += delta;
+                                move.UndampedEndSample += delta;
+                                move.BowEndSample = Add(move.BowEndSample, delta);
+                                kept[at] = move;
+                            }
+                            anchor = entrance;
+                        }
                         System.Numerics.BigInteger cut = anchor - lift;
                         for (int p = 0; p < i; p++)
                         {
@@ -763,6 +838,7 @@ namespace Mondocanto
                                 prev.EndSample = prev.StartSample;
                                 prev.DecayEndSample = prev.StartSample;
                                 prev.UndampedEndSample = prev.StartSample;
+                                prev.BowEndSample = prev.StartSample;
                                 kept[order[p]] = prev;
                                 continue;
                             }
@@ -772,12 +848,21 @@ namespace Mondocanto
                             prev.EndSample = newEnd;
                             prev.DecayEndSample = newEnd;
                             prev.UndampedEndSample = newEnd;
+                            // The bow cannot reverse later than the breath cut stops the note.
+                            if (prev.BowEndSample > newEnd) prev.BowEndSample = newEnd;
                             kept[order[p]] = prev;
                         }
                     }
                 }
                 i = end;
             }
+            return true;
+        }
+
+        /// <summary>A sum that saturates at the end of 64-bit time, like a ring tail, instead of overflowing.</summary>
+        private static long Add(long a, long b)
+        {
+            return a > long.MaxValue - b ? long.MaxValue : a + b;
         }
 
         private static int FindWinningPhrase(PhraseMark[] phrases, long tick)

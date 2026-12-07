@@ -22,6 +22,11 @@ namespace Mondocanto
         /// <summary>The sounding end before a restrike of the same piano key damped it.</summary>
         public long UndampedEndSample;
         /// <summary>
+        /// The sounding end as the bow read it, before the agogic tail lengthens it. The bow reverses
+        /// at this end, not at the tail the finger holds past it; 0 when the note carries no bow end.
+        /// </summary>
+        public long BowEndSample;
+        /// <summary>
         /// The end the note's envelope was shaped for when a bar-line join first changed its end;
         /// at or before <see cref="StartSample"/> when no join has.
         /// </summary>
@@ -108,6 +113,11 @@ namespace Mondocanto
         private int _pendingBar = -1;
         private int _pendingLevel;
         private float[] _mono = Array.Empty<float>();
+        // The bow's last sounded attack per desk, carried across the joins of the current piece.
+        private BowPerformer.Seed? _bowSeed;
+        // The phrases each breathing voice already sounded, carried across the joins of the piece.
+        private Dictionary<int, HashSet<int>>? _breathStarted;
+        private Dictionary<int, HashSet<int>>? _breathStartedBeforeJoin;
         // The playback state as it stood before the last bar-line re-reading, and that bar's sample.
         private long _joinedAt = -1;
         private ScheduledNote[] _notesBeforeJoin = Array.Empty<ScheduledNote>();
@@ -386,6 +396,9 @@ namespace Mondocanto
             }
             _origin = _cursor;
             _joinedAt = -1;
+            _bowSeed = null;
+            _breathStarted = null;
+            _breathStartedBeforeJoin = null;
             _issues.Clear();
             _barStarts = 0;
             _nextBar = 0;
@@ -605,6 +618,7 @@ namespace Mondocanto
                 _issues.Clear();
                 _issues.AddRange(_issuesBeforeJoin);
                 _barStarts = _barStartsBeforeJoin;
+                _breathStarted = CloneBreath(_breathStartedBeforeJoin);
                 // The reading this change replaces never plays: its issues are not kept.
                 if (_issueLog.Count > _issueLogBeforeJoin) _issueLog.RemoveRange(_issueLogBeforeJoin, _issueLog.Count - _issueLogBeforeJoin);
                 if (level == _levelBeforeJoin)
@@ -627,6 +641,7 @@ namespace Mondocanto
                 _issuesBeforeJoin = _issues.ToArray();
                 _levelBeforeJoin = _plan.IntensityLevel;
                 _barStartsBeforeJoin = _barStarts;
+                _breathStartedBeforeJoin = CloneBreath(_breathStarted);
             }
             ScheduledNote[] before = _notes;
             _plan.IntensityLevel = level;
@@ -673,9 +688,17 @@ namespace Mondocanto
                 // Even an amount rounded to zero by a high intensity leaves the join's clamped bows
                 // piled on the bar line, so the re-spacing still runs to keep their order and gaps.
                 if ((_plan.Gestures & HouseGestures.Bowing) != 0)
-                    bowFits = BowPerformer.Rejoin(kept, before, made, shift, score.Notes ?? Array.Empty<ScoreNote>(), BowPlanner.Plan(score), _plan.SampleRate, amount, barAt);
-                if (bowFits && amount > 0 && (_plan.Gestures & HouseGestures.Breath) != 0)
-                    Performer.BreatheJoined(kept, score.Phrases ?? Array.Empty<PhraseMark>(), _plan, response, barAt);
+                {
+                    _bowSeed ??= new BowPerformer.Seed();
+                    bowFits = BowPerformer.Rejoin(kept, before, made, shift, score.Notes ?? Array.Empty<ScoreNote>(), BowPlanner.Plan(score), _plan.SampleRate, amount, barAt, _bowSeed);
+                }
+                // Even an amount rounded to zero records the breath history, so a later return to a
+                // phrase the voice sounded is still no new entrance.
+                if (bowFits && (_plan.Gestures & HouseGestures.Breath) != 0)
+                {
+                    _breathStarted ??= new Dictionary<int, HashSet<int>>();
+                    bowFits = Performer.BreatheJoined(kept, score.Phrases ?? Array.Empty<PhraseMark>(), _plan, response, barAt, before, _breathStarted);
+                }
             }
             if (!bowFits)
             {
@@ -805,6 +828,7 @@ namespace Mondocanto
                     atBar.EndSample = AddRing(replay.EndSample, moveBy);
                     atBar.DecayEndSample = AddRing(replay.DecayEndSample, moveBy);
                     atBar.UndampedEndSample = AddRing(replay.UndampedEndSample, moveBy);
+                    atBar.BowEndSample = AddRing(replay.BowEndSample, moveBy);
                     kept.Add(atBar);
                     continue;
                 }
@@ -900,6 +924,8 @@ namespace Mondocanto
                     joined.JoinLevel = level;
                     joined.EndSample = end;
                 }
+                // The bow cannot reverse later than the join's spliced release ends the note.
+                if (joined.BowEndSample > end) joined.BowEndSample = end;
                 kept[k] = joined;
             }
             return kept;
@@ -1078,6 +1104,15 @@ namespace Mondocanto
                 + at.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
 
+        /// <summary>A deep copy of the breath history, so a same-bar rollback can restore it.</summary>
+        private static Dictionary<int, HashSet<int>>? CloneBreath(Dictionary<int, HashSet<int>>? source)
+        {
+            if (source == null) return null;
+            var copy = new Dictionary<int, HashSet<int>>();
+            foreach (KeyValuePair<int, HashSet<int>> voice in source) copy[voice.Key] = new HashSet<int>(voice.Value);
+            return copy;
+        }
+
         private static ScheduledNote[] ToAbsolute(RealizedNote[] notes, long origin)
         {
             var scheduled = new ScheduledNote[notes.Length];
@@ -1108,6 +1143,7 @@ namespace Mondocanto
                 DecayEndSample = decayEnd,
                 BreathPerMille = note.BreathPerMille,
                 UndampedEndSample = AddRing(note.UndampedEndSample, shift),
+                BowEndSample = AddRing(note.BowEndSample, shift),
             };
         }
     }
