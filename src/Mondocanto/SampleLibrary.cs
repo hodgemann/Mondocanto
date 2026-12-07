@@ -18,6 +18,20 @@ namespace Mondocanto
         public float[]? Data;                      // decoded mono, cached
         public int Rate;
         public long Frames;
+        /// <summary>A pedal-off piano take whose tail carries the recorded damper fall.</summary>
+        public bool Damper;
+        /// <summary>
+        /// Where the take's recorded release begins (source frame): the natural bow/breath release
+        /// of a looping strings/horn take, or the damper fall of a <see cref="Damper"/> piano take.
+        /// Equals <see cref="Frames"/> when no release was detected.
+        /// </summary>
+        public long ReleaseOnset;
+        /// <summary>
+        /// The recorded release's amplitude contour, normalized to start at 1 and end at 0, sampled
+        /// at <see cref="ContourPoints"/> points. Shapes a strings/horn note's house release fade.
+        /// </summary>
+        public float[]? ReleaseContour;
+        internal const int ContourPoints = 64;
     }
 
     /// <summary>A (key, velocity-layer) slot with one or more round-robin takes.</summary>
@@ -39,6 +53,8 @@ namespace Mondocanto
     internal sealed class SampleLibrary
     {
         internal SampleSlot[] Piano = Array.Empty<SampleSlot>();
+        /// <summary>Pedal-off piano takes (the recorded damper fall), parallel to <see cref="Piano"/>.</summary>
+        internal SampleSlot[] PianoDamped = Array.Empty<SampleSlot>();
         internal SampleSlot[] Strings = Array.Empty<SampleSlot>();
         internal SampleSlot[] Horn = Array.Empty<SampleSlot>();
         internal SampleSlot[] HornStac = Array.Empty<SampleSlot>();
@@ -85,7 +101,8 @@ namespace Mondocanto
         {
             if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return null;
             var lib = new SampleLibrary(root);
-            lib.Piano = BuildPiano(root);
+            lib.Piano = BuildPiano(root, out SampleSlot[] damped);
+            lib.PianoDamped = damped;
             lib.Strings = BuildStrings(root);
             lib.Horn = BuildHorn(root, false);
             lib.HornStac = BuildHorn(root, true);
@@ -109,52 +126,140 @@ namespace Mondocanto
         /// <summary>Decodes a take on first use and caches it. Thread-safe; deterministic.</summary>
         internal void EnsureDecoded(SampleTake take)
         {
-            if (take.Data != null) return;
+            if (System.Threading.Volatile.Read(ref take.Data) != null) return;
             lock (_gate)
             {
                 if (take.Data != null) return;
                 byte[] bytes = File.ReadAllBytes(take.Path);
-                if (SampleWav.TryDecode(bytes, out float[] mono, out int rate))
+                float[] mono;
+                int rate;
+                if (SampleWav.TryDecode(bytes, out mono, out rate)) { }
+                else { mono = Array.Empty<float>(); rate = 44100; }
+                take.Rate = rate;
+                take.Frames = mono.Length;
+                take.ReleaseOnset = take.Frames;
+                if (take.Frames > 0)
                 {
-                    take.Data = mono;
-                    take.Rate = rate;
-                    take.Frames = mono.Length;
-                }
-                else
-                {
-                    take.Data = Array.Empty<float>();
-                    take.Rate = 44100;
-                    take.Frames = 0;
+                    if (take.Damper) DetectDamper(take, mono);
+                    else if (take.Loop) DetectRelease(take, mono);
                 }
                 if (take.Loop && take.Frames > 0)
                 {
                     // No embedded loop points: a crossfade loop over the settled sustain, past the
-                    // attack and before the natural release. The crossfade hides the seam.
+                    // attack and before the natural release. The crossfade hides the seam. The loop
+                    // ends where the recorded release begins, so it never cycles through the fade.
                     long attack = Math.Min((long)(take.Rate * 1.5), take.Frames / 4);
-                    long tail = Math.Min((long)(take.Rate * 0.4), take.Frames / 8);
+                    long tail = take.ReleaseOnset < take.Frames
+                        ? take.Frames - take.ReleaseOnset
+                        : Math.Min((long)(take.Rate * 0.4), take.Frames / 8);
                     take.LoopStart = attack;
                     take.LoopEnd = take.Frames - tail;
                     long body = take.LoopEnd - take.LoopStart;
                     take.Xfade = Math.Min((long)(take.Rate * 0.3), body / 4);
                     if (take.LoopEnd <= take.LoopStart || take.Xfade <= 0) take.Loop = false;
                 }
+                // Publish the data last: a reader that sees Data non-null (the fast path above) is
+                // guaranteed to see Rate, Frames, ReleaseOnset, the contour and the loop points too.
+                System.Threading.Volatile.Write(ref take.Data, mono);
             }
+        }
+
+        // ---- release / damper detection (pure functions of the decoded take) ----
+
+        /// <summary>RMS envelope in fixed windows, subsampled for speed; deterministic.</summary>
+        private static double[] Envelope(float[] data, long frames, int rate, int winMs)
+        {
+            int win = Math.Max(1, rate * winMs / 1000);
+            int count = (int)(frames / win);
+            var env = new double[count];
+            for (int k = 0; k < count; k++)
+            {
+                long i = (long)k * win;
+                double s = 0; int c = 0;
+                for (long j = i; j < i + win; j += 3) { double v = data[j]; s += v * v; c++; }
+                env[k] = Math.Sqrt(s / Math.Max(1, c));
+            }
+            return env;
+        }
+
+        /// <summary>
+        /// Finds a looping take's natural release: the last window near the sustain level, after
+        /// which the envelope falls away to the end. Records its onset and amplitude contour
+        /// so the sustain loop excludes it and the house fade can follow its shape.
+        /// </summary>
+        private static void DetectRelease(SampleTake take, float[] data)
+        {
+            double[] env = Envelope(data, take.Frames, take.Rate, 10);
+            if (env.Length < 8) return;
+            int a = env.Length / 6, b = (int)(env.Length * 0.8);
+            double[] mid = new double[Math.Max(1, b - a)];
+            Array.Copy(env, a, mid, 0, mid.Length);
+            Array.Sort(mid);
+            double sustain = mid[mid.Length / 2];
+            if (sustain <= 0) return;
+            double th = sustain * 0.8;
+            int k = env.Length - 1;
+            while (k > 0 && env[k] <= th) k--;
+            long onset = (long)(k + 1) * Math.Max(1, take.Rate / 100);
+            if (onset >= take.Frames - take.Rate / 7) return;   // no clear release: keep the fixed tail
+            take.ReleaseOnset = onset;
+            // Contour: the release envelope resampled to ContourPoints, normalized to start at 1.
+            int win = Math.Max(1, take.Rate / 100);
+            int first = (int)(onset / win);
+            int n = env.Length - first;
+            if (n < 2) return;
+            double start = env[first];
+            if (start <= 0) return;
+            var contour = new float[SampleTake.ContourPoints];
+            for (int p = 0; p < contour.Length; p++)
+            {
+                double f = (double)p / (contour.Length - 1) * (n - 1);
+                int i0 = (int)f; double fr = f - i0;
+                double e = env[first + i0] * (1 - fr) + env[first + Math.Min(n - 1, i0 + 1)] * fr;
+                double v = e / start;
+                contour[p] = (float)(v < 0 ? 0 : v > 1 ? 1 : v);
+            }
+            contour[0] = 1f;
+            contour[contour.Length - 1] = 0f;
+            take.ReleaseContour = contour;
+        }
+
+        /// <summary>
+        /// Finds a pedal-off piano take's damper fall: the loudest event in the last 1.2 s, walking
+        /// back to where it rises out of the residual decay. The segment from there to the end is
+        /// the recorded damper fall played at the note's release.
+        /// </summary>
+        private static void DetectDamper(SampleTake take, float[] data)
+        {
+            double[] env = Envelope(data, take.Frames, take.Rate, 10);
+            if (env.Length < 4) { take.ReleaseOnset = Math.Max(0, take.Frames - take.Rate / 3); return; }
+            int win = Math.Max(1, take.Rate / 100);
+            int w = Math.Min(env.Length, (int)(1.2 * take.Rate) / win);
+            int tailStart = env.Length - w;
+            int pki = tailStart;
+            for (int k = tailStart; k < env.Length; k++) if (env[k] > env[pki]) pki = k;
+            double peak = env[pki];
+            int onset = pki;
+            while (onset > tailStart && env[onset] > peak * 0.5) onset--;
+            take.ReleaseOnset = Math.Min(take.Frames, (long)onset * win);
         }
 
         // ---- piano ----
 
-        private static SampleSlot[] BuildPiano(string root)
+        private static SampleSlot[] BuildPiano(string root, out SampleSlot[] damped)
         {
+            damped = Array.Empty<SampleSlot>();
             // Piano in 162 (grand, 5 dynamics, 2 round-robins) is the shipped piano; Salamander
-            // (16 layers) and the CC0 uprights are alternates the loader also understands.
+            // (16 layers) and the CC0 uprights are alternates the loader also understands. Only
+            // Piano in 162 ships pedal-off takes, so only it carries a recorded damper fall.
             string p162 = Path.Combine(root, "piano162");
             if (Directory.Exists(p162))
             {
                 string? sfz = FindSfz(p162);
                 if (sfz != null)
                 {
-                    SampleSlot[] slots = FromSfz(sfz, loop: false, trim: 2.2f);
-                    if (slots.Length > 0) return slots;
+                    SampleSlot[] slots = FromSfz(sfz, loop: false, trim: 2.2f, out SampleSlot[] ped);
+                    if (slots.Length > 0) { damped = ped; return slots; }
                 }
             }
             string yamaha = Path.Combine(root, "vcsl", "Chordophones", "Zithers", "Upright Piano, Yamaha", "Sustains");
@@ -173,7 +278,7 @@ namespace Mondocanto
             if (Directory.Exists(salamander))
             {
                 string? sfz = FindSfz(salamander);
-                if (sfz != null) return FromSfz(sfz, loop: false, trim: 4.0f);
+                if (sfz != null) return FromSfz(sfz, loop: false, trim: 4.0f, out _);
             }
             return Array.Empty<SampleSlot>();
         }
@@ -324,16 +429,27 @@ namespace Mondocanto
 
         // ---- minimal SFZ reader ----
 
-        private static SampleSlot[] FromSfz(string sfzPath, bool loop, float trim)
+        private static SampleSlot[] FromSfz(string sfzPath, bool loop, float trim, out SampleSlot[] damped)
         {
             string text = File.ReadAllText(sfzPath);
             string dir = Path.GetDirectoryName(sfzPath) ?? "";
             var regions = ParseSfzRegions(text);
-            // When a mapping offers both pedal-up and pedal-down takes (Piano in 162), use the
-            // pedal-down (undamped, long) ones: the house damper fade damps non-pedaled notes, and
-            // pedaled notes ring their full length. A mapping without pedal CCs (Salamander) is used as-is.
+            // When a mapping offers both pedal-up and pedal-down takes (Piano in 162), the pedal-down
+            // (undamped, long) ones sustain the note and the pedal-up ones carry the recorded damper
+            // fall. A mapping without pedal CCs (Salamander) is used as-is, with no damper map.
             bool hasPedalOn = false;
             foreach (var r in regions) if (r.LoCC64 >= 64) { hasPedalOn = true; break; }
+            SampleSlot[] primary = BuildSfzSlots(regions, dir, loop, trim,
+                reg => !hasPedalOn || reg.LoCC64 >= 64, damper: false);
+            damped = hasPedalOn
+                ? BuildSfzSlots(regions, dir, loop: false, trim, reg => reg.LoCC64 < 64, damper: true)
+                : Array.Empty<SampleSlot>();
+            return primary;
+        }
+
+        private static SampleSlot[] BuildSfzSlots(List<SfzRegion> regions, string dir, bool loop, float trim,
+            Func<SfzRegion, bool> take, bool damper)
+        {
             var slots = new List<SampleSlot>();
             // Group regions by (root, vel band) so seq_position / lorand alternates become takes.
             var bySlot = new Dictionary<(int, int, int), SampleSlot>();
@@ -341,7 +457,7 @@ namespace Mondocanto
             {
                 if (reg.Sample == null) continue;
                 if (reg.Trigger == "release" || reg.Trigger == "release_key") continue;
-                if (hasPedalOn && reg.LoCC64 < 64) continue;
+                if (!take(reg)) continue;
                 if (reg.LoKey < 0 || reg.HiKey < 0) continue;
                 int root = reg.PitchKeycenter >= 0 ? reg.PitchKeycenter : (reg.LoKey + reg.HiKey) / 2;
                 string path = ResolveSample(dir, reg.Sample);
@@ -364,6 +480,7 @@ namespace Mondocanto
                     Path = path,
                     Loop = loop || reg.LoopMode == "loop_continuous",
                     Trim = trim * DbToLinear(reg.Volume),
+                    Damper = damper,
                 });
             }
             foreach (SampleSlot s in bySlot.Values)

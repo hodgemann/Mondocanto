@@ -1,4 +1,4 @@
-# Mondocanto 0.16.0
+# Mondocanto 0.17.0
 
 One performer for a written score.
 
@@ -447,19 +447,26 @@ After the fetch, normal use needs only `--sound sampled`. Without the samples, `
 reports `samples:` and writes nothing; `house` and `rich` never need them.
 
 - **Piano.** Ivy Audio *Piano in 162*, a Steinway B grand: five dynamic levels and two round-robins
-  per note, chromatically sampled. A harder strike selects a brighter layer; repeated strikes
-  alternate round-robins so a trill never machine-guns.
+  per note, chromatically sampled. Velocity crossfades between the adjacent dynamic layers, so a
+  crescendo glides rather than stepping at a layer edge; repeated strikes alternate round-robins so
+  a trill never machine-guns. At a note's release — or a pedal lift — the recorded **damper fall**
+  from the matching pedal-off take sounds, so a damped note stops with the piano's own recorded
+  damper sound. The fall rings briefly past the written release, as the hall tail does.
 - **Strings.** VSCO-2-CE cello, viola and violin sections plus a solo violin (CC0). Sustained notes
-  loop their take with a crossfade, so a long bow never runs out of sample.
+  loop their take with a crossfade, so a long bow never runs out of sample; the loop ends before the
+  take's recorded release, so it never dips into the fade. A note's release follows the recorded
+  release's own contour rather than a linear ramp.
 - **Horn.** VSCO-2-CE french horn (CC0), sustained and staccato takes; a staccato note picks the
-  staccato recording.
-- **Bell.** VCSL tubular bells (CC0), with dynamic layers and round-robins.
+  staccato recording. Sustained notes loop and release like the strings.
+- **Bell.** VCSL tubular bells (CC0), with dynamic layers and round-robins, velocity-crossfaded.
 
 Sampled keeps the same note times, gestures and expression as house — it changes only the tone.
 Velocity, articulation, pedal and every gesture's timing are honoured exactly: the performer still
 places the attacks, rolls, leads, breaths and damper falls, and the sample plays under that envelope.
-Pitch is resampled from each take's recorded root with cubic interpolation; the hall reverb rings on
-the sampled bus as it does on rich, and a one-pass sampled export mixes the same two-second tail.
+The strings' and horn's recorded release is shaped into the house fade window, so a breath lift still
+opens real silence before a phrase entrance. Pitch is resampled from each take's recorded root with
+cubic interpolation; the hall reverb rings on the sampled bus as it does on rich, and a one-pass
+sampled export mixes the same two-second tail (which also carries the piano's damper fall).
 
 Sampled is deterministic: the same seed, score, expression, intensity, sample rate, gesture set,
 sound **and sample library** always produce the same samples, independent of the buffer size a host

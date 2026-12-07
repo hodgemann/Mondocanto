@@ -19,7 +19,8 @@ mkdir -p "$S"
 
 PIANO_MAGNET='magnet:?xt=urn:btih:4c1609b3098a309a32b6ce848dc3711b5182d9c9&dn=Ivy%20Audio%20-%20Piano%20in%20162%20sfz.zip'
 PIANO_ZIP="$S/piano162/Ivy Audio - Piano in 162 sfz.zip"
-PIANO_WAV_DIR="$S/piano162/Ivy Audio - Piano in 162 sfz/Piano in 162 Samples/Close/PedalOnClose"
+PIANO_CLOSE="$S/piano162/Ivy Audio - Piano in 162 sfz/Piano in 162 Samples/Close"
+PIANO_WAV_DIR="$PIANO_CLOSE/PedalOnClose"
 
 # ---- strings, horn, upright fallback (CC0, git sparse checkout) ----
 fetch_repo() { # url dest subdir...
@@ -50,8 +51,9 @@ if [ ! -d "$S/vcsl/Idiophones" ]; then
 fi
 rm -rf "$S/.staging"
 
-# ---- piano (Piano in 162): torrent -> unzip pedal-on takes -> FLAC->WAV ----
-if ! ls "$PIANO_WAV_DIR"/*.wav >/dev/null 2>&1; then
+# ---- piano (Piano in 162): torrent -> unzip pedal-on/off takes -> FLAC->WAV ----
+# Pedal-on takes sustain the note; pedal-off takes carry the recorded damper fall. Both are converted.
+if ! ls "$PIANO_WAV_DIR"/*.wav >/dev/null 2>&1 || ! ls "$PIANO_CLOSE/PedalOffClose"/*.wav >/dev/null 2>&1; then
   mkdir -p "$S/piano162"
   if [ ! -f "$PIANO_ZIP" ]; then
     if command -v aria2c >/dev/null 2>&1; then
@@ -66,13 +68,15 @@ if ! ls "$PIANO_WAV_DIR"/*.wav >/dev/null 2>&1; then
       exit 1
     fi
   fi
-  unzip -o -q "$PIANO_ZIP" 'Ivy Audio - Piano in 162 sfz/IvyAudio-PianoIn162-Close.sfz' 'Ivy Audio - Piano in 162 sfz/Piano in 162 Samples/Close/PedalOnClose/*' -d "$S/piano162"
+  unzip -o -q "$PIANO_ZIP" 'Ivy Audio - Piano in 162 sfz/IvyAudio-PianoIn162-Close.sfz' 'Ivy Audio - Piano in 162 sfz/Piano in 162 Samples/Close/PedalOnClose/*' 'Ivy Audio - Piano in 162 sfz/Piano in 162 Samples/Close/PedalOffClose/*' -d "$S/piano162"
   command -v ffmpeg >/dev/null 2>&1 || { echo "error: ffmpeg is required to convert the piano FLACs to WAV" >&2; exit 1; }
-  for f in "$PIANO_WAV_DIR"/*.flac; do
-    [ -e "$f" ] || continue
-    out="${f%.flac}.wav"
-    [ -e "$out" ] || ffmpeg -nostdin -v error -y -i "$f" -ac 1 -c:a pcm_s24le "$out"
-    rm -f "$f"
+  for d in "$PIANO_CLOSE/PedalOnClose" "$PIANO_CLOSE/PedalOffClose"; do
+    for f in "$d"/*.flac; do
+      [ -e "$f" ] || continue
+      out="${f%.flac}.wav"
+      [ -e "$out" ] || ffmpeg -nostdin -v error -y -i "$f" -ac 1 -c:a pcm_s24le "$out"
+      rm -f "$f"
+    done
   done
 fi
 

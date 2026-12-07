@@ -184,8 +184,13 @@ namespace Mondocanto
             long end = note.EndSample;
             long from = cursor;
             long to = cursor > long.MaxValue - frames ? long.MaxValue : cursor + frames;
+            // A piano's recorded damper fall rings past the sounding end, so the mix window extends
+            // by the fall's resampled length — computed before the overlap test so a chunk that lies
+            // wholly past the end still renders the fall (chunk independence).
+            long tail = SampledVoice.DamperTailFrames(note.Timbre, note.Pitch, note.Velocity, start, sampleRate);
+            long soundEnd = tail > 0 && end <= long.MaxValue - tail ? end + tail : end;
             long overlapStart = from > start ? from : start;
-            long overlapEnd = to < end ? to : end;
+            long overlapEnd = to < soundEnd ? to : soundEnd;
             if (overlapEnd <= overlapStart) return;
             bool joined = IsJoined(note);
             double dur = joined ? ShapeSeconds(note, sampleRate) : ((double)end - (double)start) / sampleRate;
@@ -194,6 +199,12 @@ namespace Mondocanto
             double decay = ((double)ring - (double)start) / sampleRate;
             if (decay < dur) decay = dur;
             double gain = note.Velocity / 127.0 * HouseStyle.VoiceGain;
+            // The damper fall begins where the release starts to fall: the written end for a plain
+            // note, the join's new end for a spliced one.
+            double fade = Math.Min(MaxFade(note.Timbre), dur * 0.5);
+            double damperStart = note.Timbre == Timbre.Piano
+                ? (joined ? ((double)end - fade * sampleRate - start) / sampleRate : dur - fade)
+                : -1;
             for (long sample = overlapStart; sample < overlapEnd; sample++)
             {
                 double t = ((double)sample - (double)start) / sampleRate;
@@ -201,9 +212,20 @@ namespace Mondocanto
                     ? JoinedRelease(note, sampleRate, sample, t, dur)
                     : ReleaseEnvelope(t, dur, MaxFade(note.Timbre));
                 double wave = SampledVoice.Wave(note.Timbre, note.Articulation, note.Pitch, note.Velocity,
-                    start, t, dur, decay, release, sampleRate);
+                    start, t, dur, decay, release, sampleRate, damperStart);
                 dst[offset + (int)(sample - from)] += (float)(gain * wave);
             }
+        }
+
+        /// <summary>
+        /// Extra frames a note sounds past <see cref="ScheduledNote.EndSample"/> for the given sound:
+        /// the sampled piano's recorded damper fall, zero for house and rich. The conductor keeps a
+        /// note in the mix for this long so the fall is chunk-independent.
+        /// </summary>
+        internal static long TailSamples(in ScheduledNote note, int sampleRate, Sound sound)
+        {
+            if (sound != Sound.Sampled) return 0;
+            return SampledVoice.DamperTailFrames(note.Timbre, note.Pitch, note.Velocity, note.StartSample, sampleRate);
         }
 
         /// <summary>True when a join has spliced this note's release.</summary>
@@ -490,7 +512,7 @@ namespace Mondocanto
         }
 
         /// <summary>The longest release fade of each timbre, in seconds; a short note fades over half its length.</summary>
-        private static double MaxFade(Timbre timbre)
+        internal static double MaxFade(Timbre timbre)
         {
             switch (timbre)
             {

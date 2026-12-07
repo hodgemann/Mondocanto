@@ -14,11 +14,14 @@ the orchestral samples). No audio library is linked.
 ## Piano — Ivy Audio "Piano in 162"
 
 - **Instrument:** Steinway Model B grand piano, chromatically sampled A0–G7.
-- **Used:** the close-mic, pedal-on (undamped) takes — **5 dynamic levels** (pianissimo, piano,
-  mezzo-piano, mezzo-forte, forte) and **2 round-robins** per note. The house damper fade damps
-  non-pedaled notes; pedaled notes ring their full length.
+- **Used:** the close-mic, pedal-on (undamped) takes sustain the note — **5 dynamic levels**
+  (pianissimo, piano, mezzo-piano, mezzo-forte, forte) and **2 round-robins** per note, crossfaded
+  across velocity so dynamics glide between layers. The close-mic **pedal-off** takes supply the
+  recorded **damper fall**: at a note's release (or a pedal lift) the engine splices in the damper
+  fall detected in the matching pedal-off take, so a damped note stops with the piano's own recorded
+  damper sound rather than a synthetic fade. Pedaled notes ring their full length, then damp.
 - **Format:** 44.1 kHz, 24-bit, stereo in the source; converted to mono 24-bit WAV by the fetch
-  script (the engine mixes to mono anyway).
+  script (the engine mixes to mono anyway). Both pedal-on and pedal-off folders are converted.
 - **Licence:** free of charge for personal and commercial use (Ivy Audio). Credit: *"Piano in 162"
   by Ivy Audio* — <https://ivyaudio.com>.
 - **Source:** the official distribution is BitTorrent-only; the fetch script uses the magnet
@@ -30,7 +33,9 @@ the orchestral samples). No audio library is linked.
 - **Used:** `Strings/Cello Section/susvib`, `Strings/Viola Section/susvib`,
   `Strings/Violin Section/susVib`, `Strings/Solo Violin/Arco Vib` (sustained, vibrato — looped with a
   crossfade for long notes); `Brass/F Horn/sus` (sustained, looped) and `Brass/F Horn/stac`
-  (staccato, used for staccato horn notes).
+  (staccato, used for staccato horn notes). Each take's recorded release is detected: the sustain
+  loop ends before it (so a long bow never dips into the fade), and a note's release follows the
+  recorded release's own amplitude contour instead of a linear ramp.
 - **Format:** 44.1 kHz, 16/24-bit stereo WAV.
 - **Licence:** **CC0 1.0 Universal** (public domain dedication). No credit required, but appreciated:
   <https://github.com/sgossner/VSCO-2-CE>.

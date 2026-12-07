@@ -309,6 +309,21 @@ namespace Mondocanto
                         // A piece cut to nothing at its origin sounded no bar: give its first bar back,
                         // as a skip before any sound does, so the next piece takes that number.
                         if (_cursor == _origin) ReleaseUnheardFirstBar();
+                        // A sampled piano's recorded damper fall rings past the musical end. Mix it
+                        // before holding or advancing, so the fall is never cut at the score end.
+                        long mixEnd = _end + MaxTail(_notes);
+                        if (_cursor < mixEnd)
+                        {
+                            long tailRoom = mixEnd - _cursor;
+                            int tailChunk = tailRoom > frames - done ? frames - done : (int)tailRoom;
+                            if (tailChunk > 0)
+                            {
+                                MixChunk(_cursor, tailChunk, done);
+                                _cursor += tailChunk;
+                                done += tailChunk;
+                                continue;
+                            }
+                        }
                         if (_holdAtPieceEnd)
                         {
                             done = frames;
@@ -672,7 +687,7 @@ namespace Mondocanto
             {
                 var held = new List<ScheduledNote>();
                 for (int i = 0; i < before.Length; i++)
-                    if (before[i].StartSample < barAt && before[i].EndSample >= barAt) held.Add(before[i]);
+                    if (before[i].StartSample < barAt && before[i].EndSample + Synth.TailSamples(before[i], _plan.SampleRate, _plan.Sound) >= barAt) held.Add(before[i]);
                 _notes = held.ToArray();
                 long heldEnd = barAt;
                 for (int i = 0; i < _notes.Length; i++)
@@ -682,7 +697,7 @@ namespace Mondocanto
                 if (_barStarts > barIndex + 1) _barStarts = barIndex + 1;
                 return;
             }
-            List<ScheduledNote> kept = Join(before, made, shift, barAt, barTick, _plan.SampleRate, _plan.Expression <= 0);
+            List<ScheduledNote> kept = Join(before, made, shift, barAt, barTick, _plan.SampleRate, _plan.Expression <= 0, _plan.Sound);
             // The join clamps pending notes to the bar line; re-enforce the bow interval across it
             // so a desk's separate bows keep the new reading's spacing and never overlap, and hold
             // the breath lift against the attacks the join actually left.
@@ -715,7 +730,7 @@ namespace Mondocanto
                 if (_cues.Length > 0) _issueLog.Add(timeIssue);
                 var held = new List<ScheduledNote>();
                 for (int i = 0; i < before.Length; i++)
-                    if (before[i].StartSample < barAt && before[i].EndSample >= barAt) held.Add(before[i]);
+                    if (before[i].StartSample < barAt && before[i].EndSample + Synth.TailSamples(before[i], _plan.SampleRate, _plan.Sound) >= barAt) held.Add(before[i]);
                 _notes = held.ToArray();
                 long heldEnd = barAt;
                 for (int i = 0; i < _notes.Length; i++)
@@ -766,7 +781,7 @@ namespace Mondocanto
         /// <paramref name="shift"/>.
         /// </summary>
         internal static List<ScheduledNote> Join(ScheduledNote[] before, Realization made, long shift, long barAt, long barTick,
-            int sampleRate, bool page)
+            int sampleRate, bool page, Sound sound = Sound.House)
         {
             var kept = new List<ScheduledNote>();
             // For each kept note: where it came from, and the end it wants before piano damping.
@@ -809,6 +824,13 @@ namespace Mondocanto
                         heldOld.Add(old);
                         heldNewEnd.Add(newEnd);
                         heldUndamped.Add(undamped);
+                        kept.Add(old);
+                    }
+                    else if (old.EndSample + Synth.TailSamples(old, sampleRate, sound) > barAt)
+                    {
+                        // The note has released, but its recorded damper fall still rings past the
+                        // bar. Keep it unchanged (it is not held: its end is already settled) so the
+                        // join does not cut the fall at the bar line.
                         kept.Add(old);
                     }
                     continue;
@@ -977,9 +999,31 @@ namespace Mondocanto
                 ScheduledNote note = _notes[i];
                 // Written order is not start-sample order: a rolled chord tone can be
                 // scheduled after a note on a later tick. Skip this note and keep going.
-                if (note.StartSample >= to || note.EndSample <= cursor) continue;
+                if (note.StartSample >= to) continue;
+                if (note.EndSample > cursor)
+                {
+                    Synth.Add(note, _plan.SampleRate, cursor, chunk, _mono, offset, _plan.Sound);
+                    continue;
+                }
+                // The note has ended; only a sampled piano's recorded damper fall can still ring.
+                // Look up the tail only here, so a sounding note costs no tail scan (house: zero).
+                long tail = Synth.TailSamples(note, _plan.SampleRate, _plan.Sound);
+                if (note.EndSample <= cursor - tail) continue;
                 Synth.Add(note, _plan.SampleRate, cursor, chunk, _mono, offset, _plan.Sound);
             }
+        }
+
+        /// <summary>The longest damper tail among the notes, for the sampled sound; zero otherwise.</summary>
+        private long MaxTail(ScheduledNote[] notes)
+        {
+            if (_plan.Sound != Sound.Sampled) return 0;
+            long max = 0;
+            for (int i = 0; i < notes.Length; i++)
+            {
+                long t = Synth.TailSamples(notes[i], _plan.SampleRate, _plan.Sound);
+                if (t > max) max = t;
+            }
+            return max;
         }
 
         private static Score CloneScore(Score source)

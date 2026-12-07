@@ -47,20 +47,41 @@ namespace Mondocanto
         /// <summary>
         /// One sample of a note at age <paramref name="t"/> seconds. <paramref name="release"/> is the
         /// house release/damper multiplier (1 while sounding, fading to 0 at the sounding end).
+        /// <paramref name="damperStart"/> is the age (seconds) at which a piano's recorded damper fall
+        /// begins, or negative when the note carries none; the fall rings past the sounding end.
         /// </summary>
         internal static double Wave(Timbre timbre, Articulation articulation, int pitch, int velocity,
-            long start, double t, double dur, double decay, double release, int sampleRate)
+            long start, double t, double dur, double decay, double release, int sampleRate, double damperStart)
         {
             SampleLibrary? lib = Library;
-            if (lib == null || release <= 0) return 0;
-            SampleSlot[] slots = lib.SlotsFor(timbre, articulation);
-            if (slots.Length == 0) return 0;
-            SampleSlot? slot = Select(slots, pitch, velocity);
-            if (slot == null || slot.Takes.Count == 0) return 0;
+            if (lib == null) return 0;
+            double v = 0;
+            if (release > 0)
+            {
+                SampleSlot[] slots = lib.SlotsFor(timbre, articulation);
+                if (slots.Length > 0)
+                {
+                    SampleSlot? primary = Select(slots, pitch, velocity);
+                    if (primary != null && primary.Takes.Count > 0)
+                    {
+                        BlendLayers(slots, primary, velocity, out SampleSlot a, out double wa, out SampleSlot? b, out double wb);
+                        v += wa * Sustain(lib, a, pitch, start, t, release);
+                        if (b != null && wb > 0) v += wb * Sustain(lib, b, pitch, start, t, release);
+                    }
+                }
+            }
+            if (timbre == Timbre.Piano && damperStart >= 0 && t >= damperStart && lib.PianoDamped.Length > 0)
+                v += Damper(lib, pitch, velocity, start, t - damperStart);
+            return v;
+        }
+
+        /// <summary>One layer's take under the house release, or the recorded release contour for a loop.</summary>
+        private static double Sustain(SampleLibrary lib, SampleSlot slot, int pitch, long start, double t, double release)
+        {
+            if (slot.Takes.Count == 0) return 0;
             SampleTake take = slot.Takes[RrIndex(pitch, start, slot.Takes.Count)];
             lib.EnsureDecoded(take);
             if (take.Frames == 0 || take.Data == null) return 0;
-
             double ratio = Math.Pow(2.0, (pitch - slot.RootPitch) / 12.0);
             double pos = t * take.Rate * ratio;
             if (!take.Loop && pos >= take.Frames) return 0;
@@ -71,8 +92,92 @@ namespace Mondocanto
                 double endFade = take.Rate * 0.03;
                 double remaining = take.Frames - pos;
                 if (remaining < endFade) v *= Math.Max(0.0, remaining / endFade);
+                return v * take.Trim * release;
             }
-            return v * take.Trim * release;
+            // A looping strings/horn take follows its recorded release contour through the house
+            // fade, so the note stops with the bow/breath's own taper rather than a linear ramp.
+            double mult = release < 1 && take.ReleaseContour != null
+                ? ContourAt(take.ReleaseContour, 1.0 - release)
+                : release;
+            return v * take.Trim * mult;
+        }
+
+        /// <summary>The recorded damper fall of the matching pedal-off take, at age <paramref name="age"/> into the fall.</summary>
+        private static double Damper(SampleLibrary lib, int pitch, int velocity, long start, double age)
+        {
+            SampleSlot? slot = Select(lib.PianoDamped, pitch, velocity);
+            if (slot == null || slot.Takes.Count == 0) return 0;
+            SampleTake take = slot.Takes[RrIndex(pitch, start, slot.Takes.Count)];
+            lib.EnsureDecoded(take);
+            if (take.Frames == 0 || take.Data == null) return 0;
+            double ratio = Math.Pow(2.0, (pitch - slot.RootPitch) / 12.0);
+            double pos = take.ReleaseOnset + age * take.Rate * ratio;
+            if (pos >= take.Frames) return 0;
+            double v = SampleAt(take, pos);
+            double endFade = take.Rate * 0.03;
+            double remaining = take.Frames - pos;
+            if (remaining < endFade) v *= Math.Max(0.0, remaining / endFade);
+            return v * take.Trim;
+        }
+
+        /// <summary>
+        /// Extra frames a piano note sounds past its end: the recorded damper fall's length, resampled.
+        /// Zero for every other timbre and for a library with no pedal-off takes. Pure note identity.
+        /// </summary>
+        internal static long DamperTailFrames(Timbre timbre, int pitch, int velocity, long start, int sampleRate)
+        {
+            if (timbre != Timbre.Piano) return 0;
+            SampleLibrary? lib = Library;
+            if (lib == null || lib.PianoDamped.Length == 0) return 0;
+            SampleSlot? slot = Select(lib.PianoDamped, pitch, velocity);
+            if (slot == null || slot.Takes.Count == 0) return 0;
+            SampleTake take = slot.Takes[RrIndex(pitch, start, slot.Takes.Count)];
+            lib.EnsureDecoded(take);
+            if (take.Frames == 0) return 0;
+            double ratio = Math.Pow(2.0, (pitch - slot.RootPitch) / 12.0);
+            double seconds = (take.Frames - take.ReleaseOnset) / (take.Rate * ratio);
+            return (long)Math.Ceiling(seconds * sampleRate);
+        }
+
+        /// <summary>
+        /// Crossfades the two dynamic layers bracketing the velocity at the selected root, so dynamics
+        /// glide between layers instead of switching hard at a band edge. Weights are a pure function
+        /// of velocity: triangular interpolation between the layers' band centres.
+        /// </summary>
+        private static void BlendLayers(SampleSlot[] slots, SampleSlot primary, int velocity,
+            out SampleSlot a, out double wa, out SampleSlot? b, out double wb)
+        {
+            int vel = velocity < 1 ? 1 : velocity > 127 ? 127 : velocity;
+            a = primary; wa = 1; b = null; wb = 0;
+            // Scan the root's layers once, allocation-free (this runs per sample): the nearest centre
+            // below and above the velocity bracket it; the extreme centres cover the outer ranges.
+            SampleSlot? lower = null, upper = null, minL = null, maxL = null;
+            double lc = double.NegativeInfinity, uc = double.PositiveInfinity;
+            double minC = double.PositiveInfinity, maxC = double.NegativeInfinity;
+            foreach (SampleSlot s in slots)
+            {
+                if (s.RootPitch != primary.RootPitch || s.Priority != primary.Priority) continue;
+                double c = (s.LoVel + s.HiVel) / 2.0;
+                if (c < minC) { minC = c; minL = s; }
+                if (c > maxC) { maxC = c; maxL = s; }
+                if (c <= vel && c > lc) { lc = c; lower = s; }
+                if (c >= vel && c < uc) { uc = c; upper = s; }
+            }
+            if (minL == null) return;
+            if (vel <= minC) { a = minL!; return; }
+            if (vel >= maxC) { a = maxL!; return; }
+            if (lower == null || upper == null || lower == upper) { a = lower ?? upper ?? primary; return; }
+            double w = uc > lc ? (vel - lc) / (uc - lc) : 0;
+            a = lower; wa = 1 - w; b = upper; wb = w;
+        }
+
+        private static double ContourAt(float[] contour, double progress)
+        {
+            if (progress <= 0) return contour[0];
+            if (progress >= 1) return contour[contour.Length - 1];
+            double f = progress * (contour.Length - 1);
+            int i = (int)f; double fr = f - i;
+            return contour[i] * (1 - fr) + contour[i + 1] * fr;
         }
 
         private static SampleSlot? Select(SampleSlot[] slots, int pitch, int velocity)
