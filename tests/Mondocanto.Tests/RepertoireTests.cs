@@ -114,13 +114,17 @@ public class RepertoireTests
     }
 
     [Test]
-    public void HolstPlanets_AreTheFullOpenScoreOrchestration()
+    public void HolstPlanets_AreFullOrchestrations()
     {
         foreach (string name in new[]
         {
             "holst-the-planets-jupiter.mxl",
             "holst-the-planets-venus.mid",
             "holst-the-planets-mercury.mid",
+            "holst-the-planets-mars.mxl",
+            "holst-the-planets-saturn.mxl",
+            "holst-the-planets-uranus.mxl",
+            "holst-the-planets-neptune.mxl",
         })
         {
             Score score = Load(name);
@@ -130,6 +134,16 @@ public class RepertoireTests
             Assert.That(t, Does.Contain(Timbre.Horn), name);
             Assert.That(t, Does.Contain(Timbre.Bell), name);
         }
+    }
+
+    [Test]
+    public void Neptune_KeepsItsChoirsAndWrittenOutFade()
+    {
+        Score score = Load("holst-the-planets-neptune.mxl");
+        Assert.That(score.Voices.Length, Is.GreaterThanOrEqualTo(45),
+            "Neptune keeps the full orchestration including the six wordless choir parts");
+        Assert.That(score.Notes.Any(n => n.Start >= 100L * 5 * 48), Is.True,
+            "Neptune writes out the fading repeat past bar 101");
     }
 
     [Test]

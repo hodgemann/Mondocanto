@@ -56,14 +56,24 @@ dynamics are unchanged. The file is public domain.
 | `holst-the-planets-jupiter.mxl` | Holst — The Planets Op. 32, IV. Jupiter, the Bringer of Jollity (full orchestral score, 64 parts) | OpenScore transcription, [MuseScore 5190607](https://musescore.com/user/16916841/scores/5190607), retrieved from the [PDMX](https://github.com/pnlong/PDMX) public-domain MusicXML dataset | CC0 1.0 |
 | `holst-the-planets-venus.mid` | Holst — The Planets Op. 32, II. Venus, the Bringer of Peace (full orchestral score) | OpenScore transcription, retrieved from the [PDMX](https://github.com/pnlong/PDMX) public-domain dataset (MIDI export) | CC0 1.0 |
 | `holst-the-planets-mercury.mid` | Holst — The Planets Op. 32, III. Mercury, the Winged Messenger (full orchestral score) | OpenScore transcription, retrieved from the [PDMX](https://github.com/pnlong/PDMX) public-domain dataset (MIDI export) | CC0 1.0 |
+| `holst-the-planets-mars.mxl` | Holst — The Planets Op. 32, I. Mars, the Bringer of War (full orchestral score, 185 bars) | Transcribed from the OpenScore CC0 engraving (PDF + Audiveris OMR pitches, verified bar-by-bar against the score); composition PD, transcription Apache-2.0 with the repo | CC0 source / Apache-2.0 transcription |
+| `holst-the-planets-saturn.mxl` | Holst — The Planets Op. 32, V. Saturn, the Bringer of Old Age (full orchestral score, 155 bars) | Transcribed from the OpenScore CC0 engraving (PDF glyph layer, verified bar-by-bar against the score); composition PD, transcription Apache-2.0 with the repo | CC0 source / Apache-2.0 transcription |
+| `holst-the-planets-uranus.mxl` | Holst — The Planets Op. 32, VI. Uranus, the Magician (full orchestral score, 250 bars) | Transcribed from the OpenScore CC0 engraving (PDF glyph layer, verified bar-by-bar against the score); composition PD, transcription Apache-2.0 with the repo | CC0 source / Apache-2.0 transcription |
+| `holst-the-planets-neptune.mxl` | Holst — The Planets Op. 32, VII. Neptune, the Mystic (full orchestral score + wordless female choirs, 101 bars + the fading repeat written out to 109) | Transcribed from the OpenScore CC0 engraving (PDF glyph layer, verified bar-by-bar against the score); composition PD, transcription Apache-2.0 with the repo | CC0 source / Apache-2.0 transcription |
 
 The Planets is public domain (Holst died 1934; first published 1921). The OpenScore engraving is
-dedicated CC0. Jupiter is the MusicXML engraving (slurs and dynamics intact); Venus and Mercury are
-the MuseScore MIDI exports of the same OpenScore orchestration (programs, tempo and dynamics intact;
-MIDI carries no slurs, so phrase rubato/breath have nothing to shape on those two). As with any
-score, the reader skips unpitched percussion notes (a documented reading limit), so Jupiter's
-triangle/tambourine/cymbal/bass-drum hits are not sounded; its pitched percussion (timpani,
-glockenspiel, xylophone, tubular bells) plays as bell. The remaining movements (Mars, Saturn, Uranus,
-Neptune) are not yet shipped: their authentic OpenScore notation is gated behind MuseScore's login
-and is not present in the open PDMX mirror, and OMR of the CC0 PDF fails on the dense orchestral
-systems; see the project to-do for the sourcing status.
+dedicated CC0. **All seven movements are shipped.** Jupiter is the MusicXML engraving (slurs and
+dynamics intact); Venus and Mercury are the MuseScore MIDI exports of the same OpenScore orchestration
+(programs, tempo and dynamics intact; MIDI carries no slurs, so phrase rubato/breath have nothing to
+shape on those two). Mars (185 bars, the authentic G triplet ostinato, with the score's meter changes:
+5/4 → 5/2 at bar 95 → 5/4 at 110 → 5/2 at 167 → 3/4 at 172), Saturn (155 bars, 4/4 then
+3/2 at bar 105, the wandering flute-and-harp opening), Uranus (250 bars, 6/4, the G–E♭–A–B motto,
+Allegro/Lento/Largo tempo words) and Neptune (101 bars of 5/4, the oscillating mystic chords and the
+wordless female choirs fading to niente — the final bar's "repeat until lost in the distance" written
+out to 109 measures with a diminuendo) are bar-by-bar transcriptions of the OpenScore engraving,
+verified against the score; OMR/glyph rhythm errors were corrected so every bar fills its meter. The
+choir parts map to Strings (GM 52). As with any score, the reader skips unpitched percussion notes (a
+documented reading limit), so unpitched triangle / tambourine / cymbal / bass-drum hits are not sounded;
+pitched percussion (timpani, glockenspiel, xylophone, tubular bells, celesta) plays as bell. Some
+harp/celesta bars in Uranus and Neptune carry documented transcription uncertainty (see the project
+to-do); the openings, structure, meter and tempo of every movement match the score.

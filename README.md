@@ -1,4 +1,4 @@
-# Mondocanto 0.13.0
+# Mondocanto 0.14.0
 
 One performer for a written score.
 
@@ -82,6 +82,11 @@ Several changes on one bar act in the order given, as one change to the last lev
 integer, as for `--level`.
 Without `--seconds`, the file ends where the changed prelude ends. A change on a bar the render never begins prints a
 notice and the file is still written. A render without `--change` is the same file as before.
+
+The bar grid uses one meter for the whole score (the `Score.BeatsPerBar` the reader settles on), so
+for a piece that changes meter — Holst's Saturn (4/4→3/2), Uranus and Mars — `--change` cues and the
+technique bar notices after the change can land off the written bar line. The notes themselves play
+at their written durations regardless; only the bar-numbered cue grid assumes the constant meter.
 
 The only bound on a score's length is the array that holds its tempo map: one element per tick
 plus one, at most 0x7FFFFFC7 (2,147,483,591) elements, the .NET 6+ array limit. A longer score
@@ -435,7 +440,10 @@ external score (`--score`). They are complete pieces and movements, not excerpts
   BWV 1068; Vivaldi Spring (all three movements); Pachelbel Canon (original scoring); Grieg Åse's
   Death and Anitra's Dance; Tchaikovsky Violin Concerto Op. 35 (all three movements) and the Swan
   Lake Neapolitan Dance; Dvořák Symphony No. 9 "From the New World" (all four movements).
-- **Holst** — The Planets: Jupiter, Venus and Mercury (the full OpenScore orchestral scores, CC0).
+- **Holst** — The Planets: all seven movements. Jupiter, Venus and Mercury are the OpenScore
+  engraving/MIDI (CC0); Mars, Saturn, Uranus and Neptune are bar-by-bar transcriptions of that CC0
+  engraving, verified against the score (Neptune includes the fading wordless choirs). The composition
+  is public domain; the four transcriptions are Apache-2.0 with the repo (see listening/REPERTOIRE.md).
 
 ```bash
 dotnet run --project src/Mondocanto.Cli -- render --out moonlight.wav --score listening/beethoven-moonlight-op27no2-mvt1.mid --expression 100
