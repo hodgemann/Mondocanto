@@ -6,8 +6,6 @@ Each **file** carries the licence of the edition/engraving it was taken from, li
 The Mondocanto code stays Apache-2.0; these data files keep their own licences.
 
 - **Public Domain** — no obligations.
-- **[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)** — credit the typesetter (named below)
-  and include a link to the licence.
 - **CC BY-SA** — credit the typesetter, include a link to the licence, and keep the file share-alike:
   if you modify and redistribute one of these files, the modified file must carry the same licence
   **or a later version of it** (or a compatible licence as the licence terms allow). Versions here:
@@ -15,6 +13,8 @@ The Mondocanto code stays Apache-2.0; these data files keep their own licences.
   This applies to the score files only, not to the engine, your game, or performances of the
   public-domain compositions.
 - **[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)** — public-domain dedication, no obligations.
+- **Apache-2.0** — the bar-by-bar transcriptions made for this repository from a public-domain
+  source (the four Holst engravings below); they carry the repo's licence.
 
 No recordings are used anywhere; every sound is synthesised from the notation.
 
@@ -34,9 +34,9 @@ No recordings are used anywhere; every sound is synthesised from the notation.
 | File | Work | Source | Licence | Typesetter |
 |---|---|---|---|---|
 | `mozart-eine-kleine-nachtmusik-kv525-mvt1.mid` … `mvt4.mid` | Mozart — Eine kleine Nachtmusik KV 525 (all four movements, string orchestra) | [Mutopia 2230](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=2230) | Public Domain | Mike Blackstock |
-| `bach-air-bwv1068.mid` | J. S. Bach — Orchestral Suite No. 3 BWV 1068, Air (Bach-Gesellschaft edition) | [Mutopia 242](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=242) | CC BY-SA 3.0 | jeff covey |
-| `vivaldi-spring-rv269-mvt1.mid` … `mvt3.mid` | Vivaldi — The Four Seasons, Spring RV 269 (all three movements) | [Mutopia 301](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=301) | CC BY-SA 3.0 | smailliw |
-| `pachelbel-canon-in-d.mid` | Pachelbel — Canon per 3 Violini e Basso (original scoring) | [Mutopia 2047](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=2047) | CC BY 4.0 | Michael Fischer v. Mollard |
+| `vivaldi-spring-rv269-mvt1.mid` … `mvt3.mid` | Vivaldi — The Four Seasons, Spring RV 269 (all three movements) | [Mutopia 301](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=301) | CC BY-SA 3.0 | Anonymous (maintainer smailliw) |
+| `vivaldi-winter-rv297-mvt1.mid` … `mvt3.mid` | Vivaldi — The Four Seasons, Winter RV 297 (all three movements, Performers' Facsimiles edition) | [Mutopia 351](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=351) | CC BY-SA 3.0 | Anonymous (maintainer smailliw) |
+| `bach-cello-suite-no1-bwv1007-prelude.mid`, `-allemande.mid`, `-courante.mid`, `-sarabande.mid`, `-menuet-i.mid`, `-menuet-ii.mid`, `-gigue.mid` | J. S. Bach — Cello Suite No. 1 BWV 1007 (Prélude, Allemande, Courante, Sarabande, Menuet I, Menuet II, Gigue; solo cello, Schirmer 1916 edition) | [Mutopia 517](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=517) | Public Domain | Andreas Scherer |
 | `grieg-aases-death-op46no2.mid` | Grieg — Peer Gynt Suite I Op. 46 No. 2, Åse's Death (strings) | [Mutopia 247](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=247) | Public Domain | Deborah Lowrey |
 | `grieg-anitras-dance-op46no3.mid` | Grieg — Peer Gynt Suite I Op. 46 No. 3, Anitra's Dance (strings + triangle) | [Mutopia 281](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=281) | Public Domain | Deborah Lowrey |
 | `tchaikovsky-violin-concerto-op35-mvt1.mid` … `mvt3.mid` | Tchaikovsky — Violin Concerto in D Op. 35 (all three movements, orchestra) | [Mutopia 466](https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=466) | Public Domain | Will Oram |

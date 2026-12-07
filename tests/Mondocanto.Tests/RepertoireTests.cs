@@ -89,14 +89,57 @@ public class RepertoireTests
             "mozart-eine-kleine-nachtmusik-kv525-mvt2.mid",
             "mozart-eine-kleine-nachtmusik-kv525-mvt3.mid",
             "mozart-eine-kleine-nachtmusik-kv525-mvt4.mid",
-            "bach-air-bwv1068.mid",
             "vivaldi-spring-rv269-mvt1.mid",
             "vivaldi-spring-rv269-mvt2.mid",
             "vivaldi-spring-rv269-mvt3.mid",
-            "pachelbel-canon-in-d.mid",
+            "vivaldi-winter-rv297-mvt1.mid",
+            "vivaldi-winter-rv297-mvt2.mid",
+            "vivaldi-winter-rv297-mvt3.mid",
             "grieg-aases-death-op46no2.mid",
         })
             Assert.That(Timbres(Load(name)), Is.EqualTo(new[] { Timbre.Strings }), name);
+    }
+
+    [Test]
+    public void CelloSuite_IsSoloStrings()
+    {
+        foreach (string name in new[]
+        {
+            "bach-cello-suite-no1-bwv1007-prelude.mid",
+            "bach-cello-suite-no1-bwv1007-allemande.mid",
+            "bach-cello-suite-no1-bwv1007-courante.mid",
+            "bach-cello-suite-no1-bwv1007-sarabande.mid",
+            "bach-cello-suite-no1-bwv1007-menuet-i.mid",
+            "bach-cello-suite-no1-bwv1007-menuet-ii.mid",
+            "bach-cello-suite-no1-bwv1007-gigue.mid",
+        })
+        {
+            Score score = Load(name);
+            Assert.That(score.Voices.Length, Is.EqualTo(1), name + " is a solo cello line");
+            Assert.That(Timbres(score), Is.EqualTo(new[] { Timbre.Strings }), name);
+        }
+    }
+
+    [Test]
+    public void WinterAndCelloSuite_MovementsAreDistinct()
+    {
+        // Per-movement note counts pin each file to its own movement, so swapping or
+        // duplicating a movement inside either work cannot pass the timbre tests alone.
+        var expected = new (string Name, int Notes)[]
+        {
+            ("vivaldi-winter-rv297-mvt1.mid", 3255),
+            ("vivaldi-winter-rv297-mvt2.mid", 851),
+            ("vivaldi-winter-rv297-mvt3.mid", 2696),
+            ("bach-cello-suite-no1-bwv1007-prelude.mid", 656),
+            ("bach-cello-suite-no1-bwv1007-allemande.mid", 474),
+            ("bach-cello-suite-no1-bwv1007-courante.mid", 408),
+            ("bach-cello-suite-no1-bwv1007-sarabande.mid", 154),
+            ("bach-cello-suite-no1-bwv1007-menuet-i.mid", 134),
+            ("bach-cello-suite-no1-bwv1007-menuet-ii.mid", 126),
+            ("bach-cello-suite-no1-bwv1007-gigue.mid", 213),
+        };
+        foreach (var (name, notes) in expected)
+            Assert.That(Load(name).Notes.Length, Is.EqualTo(notes), name);
     }
 
     [Test]

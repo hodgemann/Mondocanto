@@ -1,4 +1,4 @@
-# Mondocanto 0.14.0
+# Mondocanto 0.15.0
 
 One performer for a written score.
 
@@ -436,10 +436,11 @@ external score (`--score`). They are complete pieces and movements, not excerpts
 - **Piano** — Bach WTC I Prelude No. 1 BWV 846; Beethoven Moonlight Sonata Op. 27 No. 2 (all three
   movements); Debussy Clair de lune; Satie Gymnopédie No. 1; Joplin The Entertainer; Grieg In the
   Hall of the Mountain King (piano arrangement).
-- **Strings / orchestra** — Mozart Eine kleine Nachtmusik KV 525 (all four movements); Bach Air
-  BWV 1068; Vivaldi Spring (all three movements); Pachelbel Canon (original scoring); Grieg Åse's
-  Death and Anitra's Dance; Tchaikovsky Violin Concerto Op. 35 (all three movements) and the Swan
-  Lake Neapolitan Dance; Dvořák Symphony No. 9 "From the New World" (all four movements).
+- **Strings / orchestra** — Mozart Eine kleine Nachtmusik KV 525 (all four movements); Vivaldi
+  Spring and Winter (all three movements each); Bach Cello Suite No. 1 BWV 1007 (all seven
+  movements, solo cello); Grieg Åse's Death and Anitra's Dance; Tchaikovsky Violin Concerto Op. 35
+  (all three movements) and the Swan Lake Neapolitan Dance; Dvořák Symphony No. 9 "From the New
+  World" (all four movements).
 - **Holst** — The Planets: all seven movements. Jupiter, Venus and Mercury are the OpenScore
   engraving/MIDI (CC0); Mars, Saturn, Uranus and Neptune are bar-by-bar transcriptions of that CC0
   engraving, verified against the score (Neptune includes the fading wordless choirs). The composition
@@ -457,8 +458,8 @@ General MIDI programs, so they map onto the four house timbres (strings, winds/b
 pitched percussion as bell, harp/piano as piano; unpitched percussion is skipped, as the reader
 documents); the technique notices print as for the house pieces.
 Sources, editions, typesetters and per-file licences are in [`listening/REPERTOIRE.md`](listening/REPERTOIRE.md).
-The compositions are public domain; the score files keep their own licences (a few are CC BY /
-CC BY-SA, credited there). The shipped Lantern references and the Ode-to-Joy page are unchanged.
+The compositions are public domain; the score files keep their own licences (a few are CC BY-SA,
+credited there). The shipped Lantern references and the Ode-to-Joy page are unchanged.
 
 ## Install
 
