@@ -6,6 +6,19 @@ using System;
 namespace Mondocanto
 {
     /// <summary>
+    /// Which sound a performance renders. <see cref="House"/> is the shipped additive voice and is
+    /// the default, so every existing render is unchanged. <see cref="Rich"/> is an opt-in richer
+    /// reading of the same four timbres — more partials, unison beating, struck/bowed/breath noise
+    /// and body resonance — plus a hall reverb on the bus. It changes only the tone, never the
+    /// note times, and stays deterministic for a given seed, score and plan.
+    /// </summary>
+    public enum Sound
+    {
+        House = 0,
+        Rich = 1,
+    }
+
+    /// <summary>
     /// Additive voices for the four timbres. Each note's phase starts at zero, so a performance
     /// renders to the same samples every time.
     /// </summary>
@@ -32,7 +45,7 @@ namespace Mondocanto
         public static void Add(Timbre timbre, int pitch, int velocity, long start, long end, int sampleRate,
             long cursor, int frames, float[]? dst, int offset, long decayEnd = -1)
         {
-            Add(timbre, pitch, velocity, start, end, sampleRate, cursor, frames, dst, offset, decayEnd, 0);
+            Add(timbre, pitch, velocity, start, end, sampleRate, cursor, frames, dst, offset, decayEnd, 0, Sound.House);
         }
 
         /// <summary>
@@ -42,6 +55,16 @@ namespace Mondocanto
         /// </summary>
         public static void Add(Timbre timbre, int pitch, int velocity, long start, long end, int sampleRate,
             long cursor, int frames, float[]? dst, int offset, long decayEnd, long breathPerMille)
+        {
+            Add(timbre, pitch, velocity, start, end, sampleRate, cursor, frames, dst, offset, decayEnd, breathPerMille, Sound.House);
+        }
+
+        /// <summary>
+        /// Adds one note as above, choosing the sound. <see cref="Sound.House"/> renders exactly as
+        /// the overloads without a sound; <see cref="Sound.Rich"/> is the opt-in richer tone.
+        /// </summary>
+        public static void Add(Timbre timbre, int pitch, int velocity, long start, long end, int sampleRate,
+            long cursor, int frames, float[]? dst, int offset, long decayEnd, long breathPerMille, Sound sound)
         {
             if (velocity <= 0 || sampleRate <= 0 || dst == null || frames <= 0) return;
             if (offset < 0 || frames > dst.Length - offset)
@@ -62,7 +85,10 @@ namespace Mondocanto
             for (long sample = overlapStart; sample < overlapEnd; sample++)
             {
                 double t = ((double)sample - (double)start) / sampleRate;
-                dst[offset + (int)(sample - from)] += (float)(gain * Wave(timbre, freq, t, dur, decay, breathPerMille));
+                double wave = sound == Sound.Rich
+                    ? RichWave(timbre, freq, t, dur, decay, breathPerMille, velocity, pitch, start, sample - start, sampleRate)
+                    : Wave(timbre, freq, t, dur, decay, breathPerMille);
+                dst[offset + (int)(sample - from)] += (float)(gain * wave);
             }
         }
 
@@ -76,10 +102,19 @@ namespace Mondocanto
         /// </summary>
         public static void Add(in ScheduledNote note, int sampleRate, long cursor, int frames, float[]? dst, int offset)
         {
+            Add(note, sampleRate, cursor, frames, dst, offset, Sound.House);
+        }
+
+        /// <summary>
+        /// Adds one scheduled note, choosing the sound. <see cref="Sound.House"/> renders exactly as
+        /// the overload without a sound; <see cref="Sound.Rich"/> is the opt-in richer tone.
+        /// </summary>
+        public static void Add(in ScheduledNote note, int sampleRate, long cursor, int frames, float[]? dst, int offset, Sound sound)
+        {
             if (!IsJoined(note))
             {
                 Add(note.Timbre, note.Pitch, note.Velocity, note.StartSample, note.EndSample, sampleRate,
-                    cursor, frames, dst, offset, note.DecayEndSample, note.BreathPerMille);
+                    cursor, frames, dst, offset, note.DecayEndSample, note.BreathPerMille, sound);
                 return;
             }
             if (note.Velocity <= 0 || sampleRate <= 0 || dst == null || frames <= 0) return;
@@ -102,7 +137,10 @@ namespace Mondocanto
             {
                 double t = ((double)sample - (double)start) / sampleRate;
                 double release = JoinedRelease(note, sampleRate, sample, t, dur);
-                dst[offset + (int)(sample - from)] += (float)(gain * Shaped(note.Timbre, freq, t, dur, decay, note.BreathPerMille, release));
+                double wave = sound == Sound.Rich
+                    ? RichShaped(note.Timbre, freq, t, dur, decay, note.BreathPerMille, release, note.Velocity, note.Pitch, note.StartSample, sample - start, sampleRate)
+                    : Shaped(note.Timbre, freq, t, dur, decay, note.BreathPerMille, release);
+                dst[offset + (int)(sample - from)] += (float)(gain * wave);
             }
         }
 
@@ -202,6 +240,191 @@ namespace Mondocanto
                 case Timbre.Bell: return Bell(freq, t, duration, release);
                 default: return Piano(freq, t, duration, decay, release);
             }
+        }
+
+        // The richer voices (opt-in Sound.Rich). They keep the house attack, release, swell, bow
+        // bite, bloom and vibrato envelopes, and enrich only the tone: more partials, unison beating,
+        // a struck/bowed/breath noise transient and a body formant. Every term is a pure function of
+        // the note's age and identity, so a render is deterministic and independent of chunk size.
+        private static readonly double[] RichPianoAmp = { 1.0, 0.50, 0.32, 0.22, 0.16, 0.12, 0.09, 0.07, 0.055, 0.045, 0.037, 0.030 };
+        private static readonly double[] RichStringAmp = { 1.0, 0.62, 0.42, 0.30, 0.22, 0.16, 0.11, 0.08 };
+        private static readonly double[] RichHornAmp = { 1.0, 0.30, 0.62, 0.20, 0.38, 0.16, 0.22, 0.10, 0.12, 0.06 };
+        private static readonly double[] RichBellRatio = { 1.0, 2.0, 2.99, 4.2, 5.4, 6.8, 8.1, 9.6 };
+        private static readonly double[] RichBellAmp = { 1.0, 0.6, 0.42, 0.28, 0.18, 0.12, 0.08, 0.05 };
+        // Three strings per piano key, four desks in the string section, detuned in cents so they beat.
+        private static readonly double[] PianoUnison = { Math.Pow(2.0, -0.6 / 1200.0), 1.0, Math.Pow(2.0, 0.7 / 1200.0) };
+        private static readonly double[] StringDesks = { Math.Pow(2.0, -1.6 / 1200.0), Math.Pow(2.0, -0.4 / 1200.0), Math.Pow(2.0, 0.5 / 1200.0), Math.Pow(2.0, 1.5 / 1200.0) };
+
+        /// <summary>
+        /// Deterministic white noise in [-1, 1) for a note's local sample index. The same note and
+        /// age always give the same value, so the host's chunk size never changes a sample.
+        /// </summary>
+        private static double White(long key, long age)
+        {
+            // The hash deliberately wraps; unchecked keeps it correct even if the build enables overflow checks.
+            unchecked
+            {
+                ulong x = (ulong)key * 0x9E3779B97F4A7C15UL + (ulong)age * 0xD1B54A32D192ED03UL;
+                x ^= x >> 30; x *= 0xBF58476D1CE4E5B9UL;
+                x ^= x >> 27; x *= 0x94D049BB133111EBUL;
+                x ^= x >> 31;
+                return (x >> 11) * (1.0 / 9007199254740992.0) * 2.0 - 1.0;
+            }
+        }
+
+        /// <summary>One rich sample of a note whose phrase starts here; the release is derived from the duration.</summary>
+        private static double RichWave(Timbre timbre, double freq, double t, double duration, double decay, long breathPerMille, int velocity, int pitch, long start, long age, int sampleRate)
+        {
+            return RichShaped(timbre, freq, t, duration, decay, breathPerMille, ReleaseEnvelope(t, duration, MaxFade(timbre)), velocity, pitch, start, age, sampleRate);
+        }
+
+        /// <summary>One rich sample with the release multiplier given. Mirrors <see cref="Shaped"/> over the richer voices.</summary>
+        private static double RichShaped(Timbre timbre, double freq, double t, double duration, double decay, long breathPerMille, double release, int velocity, int pitch, long start, long age, int sampleRate)
+        {
+            double b = breathPerMille > 0 ? breathPerMille / 1000.0 : 0.0;
+            switch (timbre)
+            {
+                case Timbre.Strings: return RichStrings(freq, t, duration, b, release, velocity, pitch, start, age, sampleRate);
+                case Timbre.Horn: return RichHorn(freq, t, duration, b, release, velocity, pitch, start, age, sampleRate);
+                case Timbre.Bell: return RichBell(freq, t, duration, release, velocity, pitch, start, age, sampleRate);
+                default: return RichPiano(freq, t, duration, decay, release, velocity, pitch, start, age, sampleRate);
+            }
+        }
+
+        private static double RichPiano(double freq, double t, double duration, double decay, double release, int velocity, int pitch, long start, long age, int sampleRate)
+        {
+            double attack = t < 0.004 ? t / 0.004 : 1.0;
+            double ring = Math.Max(decay, 0.05);
+            double reg = (pitch - 21) / 87.0;
+            if (reg < 0) reg = 0; else if (reg > 1) reg = 1;
+            double body = Math.Exp(-3.0 * t / ring);
+            double bright = velocity / 127.0;
+            // Bass strings are stiffer (more inharmonic) and ring longer than the treble.
+            double stiff = 0.0002 + 0.0006 * (1.0 - reg);
+            double pdecay = 1.4 * (0.7 + 0.6 * reg);
+            double nyquist = sampleRate * 0.5;
+            long key = ((long)pitch << 32) ^ start;
+            double sum = 0, weight = 0;
+            for (int h = 1; h <= RichPianoAmp.Length; h++)
+            {
+                double inharm = 1.0 + stiff * h * h;
+                // Band-limit: a partial at or above Nyquist would fold back as a spurious tone.
+                if (freq * h * inharm >= nyquist) break;
+                double tilt = 1.0 + (bright - 0.5) * 0.5 * (h - 1);
+                if (tilt < 0.2) tilt = 0.2;
+                double amp = RichPianoAmp[h - 1] * tilt;
+                double a = amp * Math.Exp(-h * pdecay * t / ring);
+                weight += amp * PianoUnison.Length;
+                double phase = 2.0 * Math.PI * freq * h * inharm * t;
+                for (int u = 0; u < PianoUnison.Length; u++)
+                    sum += a * Math.Sin(phase * PianoUnison[u]);
+            }
+            double hammer = 0.10 * White(key, age) * Math.Exp(-t / 0.004);
+            return attack * release * (body * sum / weight + hammer);
+        }
+
+        private static double RichStrings(double freq, double t, double duration, double b, double release, int velocity, int pitch, long start, long age, int sampleRate)
+        {
+            double attack;
+            if (b > 0)
+            {
+                double linear = t < 0.07 ? t / 0.07 : 1.0;
+                double biteTime = HouseStyle.BowBiteMs / 1000.0;
+                double biteLevel = HouseStyle.BowBiteLevelPerMille / 1000.0;
+                double bite;
+                if (t < biteTime) bite = biteLevel * t / biteTime;
+                else if (t < 0.07)
+                {
+                    double x = (t - biteTime) / (0.07 - biteTime);
+                    bite = biteLevel + (1.0 - biteLevel) * (1.0 - (1.0 - x) * (1.0 - x));
+                }
+                else bite = 1.0;
+                double k = b < 1.0 ? b : 1.0;
+                attack = (1.0 - k) * linear + k * bite;
+            }
+            else attack = t < 0.07 ? t / 0.07 : 1.0;
+
+            double basePhase;
+            if (b > 0)
+            {
+                double straight = b * HouseStyle.VibratoStraightMsAtExpression100 / 1000.0;
+                double ramp = b * HouseStyle.VibratoRampMsAtExpression100 / 1000.0;
+                basePhase = 2.0 * Math.PI * freq * (t + 0.003 * VibratoIntegral(t, straight, ramp));
+            }
+            else
+            {
+                basePhase = 2.0 * Math.PI * freq * t + (0.003 * freq / 5.0) * (1.0 - Math.Cos(2.0 * Math.PI * 5.0 * t));
+            }
+
+            double bright = velocity / 127.0;
+            double floor = HouseStyle.StringsBloomFloorPerMille / 1000.0;
+            double nyquist = sampleRate * 0.5;
+            double maxDesk = StringDesks[StringDesks.Length - 1];
+            long key = ((long)pitch << 32) ^ start;
+            double sum = 0, weight = 0;
+            for (int h = 1; h <= RichStringAmp.Length; h++)
+            {
+                if (freq * h * maxDesk >= nyquist) break;
+                double amp = RichStringAmp[h - 1];
+                double bloom = b > 0 ? Bloom(h, t, b, HouseStyle.StringsBloomMsAtExpression100, floor) : 1.0;
+                double d = (freq * h - 300.0) / 180.0;
+                double formant = 1.0 + 0.6 * Math.Exp(-d * d);
+                double tilt = 1.0 + (bright - 0.5) * 0.4 * (h - 1);
+                if (tilt < 0.2) tilt = 0.2;
+                double a = amp * bloom * formant * tilt;
+                weight += amp * StringDesks.Length;
+                double phase = basePhase * h;
+                for (int u = 0; u < StringDesks.Length; u++)
+                    sum += a * Math.Sin(phase * StringDesks[u]);
+            }
+            double bow = 0.05 * White(key, age) * Math.Exp(-t / 0.03);
+            return attack * release * (sum / weight + bow);
+        }
+
+        private static double RichHorn(double freq, double t, double duration, double b, double release, int velocity, int pitch, long start, long age, int sampleRate)
+        {
+            double attack = t < 0.035 ? t / 0.035 : 1.0;
+            double swell = t < duration * 0.25 ? 0.7 + 0.3 * (t / Math.Max(duration * 0.25, 0.0001)) : 1.0;
+            double bright = velocity / 127.0;
+            double floor = HouseStyle.HornBloomFloorPerMille / 1000.0;
+            double nyquist = sampleRate * 0.5;
+            long key = ((long)pitch << 32) ^ start;
+            double sum = 0, weight = 0;
+            for (int h = 1; h <= RichHornAmp.Length; h++)
+            {
+                if (freq * h >= nyquist) break;
+                double amp = RichHornAmp[h - 1];
+                double bloom = b > 0 ? Bloom(h, t, b, HouseStyle.HornBloomMsAtExpression100, floor) : 1.0;
+                double d = (freq * h - 600.0) / 350.0;
+                double formant = 1.0 + 0.7 * Math.Exp(-d * d);
+                double tilt = 1.0 + (bright - 0.5) * 0.5 * (h - 1);
+                if (tilt < 0.2) tilt = 0.2;
+                double a = amp * bloom * formant * tilt;
+                weight += amp;
+                sum += a * Math.Sin(2.0 * Math.PI * freq * h * t);
+            }
+            double breath = 0.04 * White(key, age) * Math.Exp(-t / 0.04);
+            return attack * release * swell * (sum / weight + breath);
+        }
+
+        private static double RichBell(double freq, double t, double duration, double release, int velocity, int pitch, long start, long age, int sampleRate)
+        {
+            double attack = t < 0.002 ? t / 0.002 : 1.0;
+            double bright = velocity / 127.0;
+            double nyquist = sampleRate * 0.5;
+            long key = ((long)pitch << 32) ^ start;
+            double sum = 0, weight = 0;
+            for (int h = 0; h < RichBellRatio.Length; h++)
+            {
+                if (freq * RichBellRatio[h] >= nyquist) break;
+                double decay = Math.Exp(-(h + 1) * 2.2 * t / Math.Max(duration, 0.05));
+                double amp = RichBellAmp[h] * (1.0 + (bright - 0.5) * 0.3 * h);
+                if (amp < 0.05) amp = 0.05;
+                sum += amp * decay * Math.Sin(2.0 * Math.PI * freq * RichBellRatio[h] * t);
+                weight += RichBellAmp[h];
+            }
+            double strike = 0.08 * White(key, age) * Math.Exp(-t / 0.003);
+            return attack * release * (sum / weight + strike);
         }
 
         /// <summary>The longest release fade of each timbre, in seconds; a short note fades over half its length.</summary>

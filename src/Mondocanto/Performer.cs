@@ -50,6 +50,8 @@ namespace Mondocanto
         public int SampleRate;
         /// <summary>Which interpretive gestures apply. Part of the determinism key.</summary>
         public HouseGestures Gestures = HouseGestures.All;
+        /// <summary>Which sound renders the notes. House is the shipped default; Rich is the opt-in richer tone. Part of the determinism key.</summary>
+        public Sound Sound = Sound.House;
 
         public PerformancePlan(int seed, int intensityLevel, int expression, int sampleRate)
         {

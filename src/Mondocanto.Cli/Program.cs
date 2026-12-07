@@ -36,7 +36,7 @@ internal static class Program
 
     internal static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        const string usage = "mondocanto render --out file.wav [--score file.mid] [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride|strings] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|bowing|all|none] [--change BAR:LEVEL ...]";
+        const string usage = "mondocanto render --out file.wav [--score file.mid] [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride|strings] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|bowing|all|none] [--sound house|rich] [--change BAR:LEVEL ...]";
         if (args.Length == 0)
         {
             stderr.WriteLine(usage);
@@ -57,6 +57,7 @@ internal static class Program
         int rate = HouseStyle.DefaultSampleRate;
         long seconds = 0;
         HouseGestures gestures = HouseGestures.All;
+        Sound sound = Sound.House;
         string piece = "lantern";
         string? scorePath = null;
         var cues = new List<(long Bar, int Level)>();
@@ -96,6 +97,15 @@ internal static class Program
                     throw new ArgumentException("missing gesture list for --isolate");
                 gestures = ParseGestures(args[++i]);
             }
+            else if (opt == "--sound")
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("missing sound name for --sound");
+                string name = args[++i].Trim().ToLowerInvariant();
+                if (name == "house") sound = Sound.House;
+                else if (name == "rich") sound = Sound.Rich;
+                else throw new ArgumentException("unknown sound '" + name + "'; choose house or rich");
+            }
             else if (opt == "--change")
             {
                 if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
@@ -110,6 +120,7 @@ internal static class Program
 
         var plan = new PerformancePlan(seed, level, expression, rate);
         plan.Gestures = gestures;
+        plan.Sound = sound;
         var rotation = new Rotation();
         if (scorePath != null)
         {
@@ -194,6 +205,17 @@ internal static class Program
             foreach ((long cueBar, int cueLevel) in cues)
                 if (cueBar > begun)
                     stderr.WriteLine("notice: --change " + cueBar + ":" + cueLevel + ": the render ends before bar " + cueBar);
+        }
+        // A one-pass rich export holds at the score end and mixes silence so the hall decays into
+        // it instead of being cut off mid-tail. Continuous (--seconds) playback carries the hall
+        // across pieces. The house sound is unaffected.
+        if (sound == Sound.Rich && seconds == 0)
+        {
+            conductor.HoldAtPieceEnd = true;
+            long tail = 2L * rate;
+            if (frames > WavFile.MaxFrames - tail)
+                throw new IOException("WAV cannot hold that many samples: its size field is 32-bit.");
+            frames += tail;
         }
         WavFile.Write(outPath, rate, conductor, frames);
         stdout.WriteLine("wrote " + frames + " frames at " + rate + " Hz to " + outPath);

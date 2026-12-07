@@ -1,4 +1,4 @@
-# Mondocanto 0.11.0
+# Mondocanto 0.12.0
 
 One performer for a written score.
 
@@ -387,6 +387,41 @@ written order: hands, then bow, then one horn player, then horn breath, then ran
 The shipped Lantern pieces raise none of these. The prelude's horn breathes before bar 7: a
 sixteenth rest after its A3 splits its eight bars into two lines of 6.5 s and 6.7 s, where the
 written legato through bar 7 would have run 13.3 s on one breath.
+
+## Sound
+
+`--sound house|rich` chooses the tone. `house` (the default) is the shipped additive voice, so
+every existing render is unchanged. `rich` is an opt-in richer reading of the same four timbres:
+
+```bash
+dotnet run --project src/Mondocanto.Cli -- render --out lantern-rich.wav --sound rich
+dotnet run --project src/Mondocanto.Cli -- render --out strings-rich.wav --piece strings --level 0 --expression 100 --sound rich
+dotnet run --project src/Mondocanto.Cli -- render --out ode-rich.wav --score listening/ode-to-joy.musicxml --expression 100 --sound rich
+```
+
+Rich keeps the same note times, gestures and expression as house — it changes only the tone:
+
+- **Piano.** Twelve partials with register-dependent stiffness and decay (the bass rings longer
+  and is more inharmonic), three detuned strings per key so they beat, a velocity spectral tilt
+  (a harder strike is brighter), and a brief hammer thump at the strike.
+- **Strings.** A section of four detuned desks (chorus and beating), eight partials, a body
+  formant near 300 Hz, a velocity tilt, and a brief bow hiss at the attack. The bow bite, bloom
+  and vibrato onset of the Breath gesture are unchanged.
+- **Horn.** Ten partials, a tube formant near 600 Hz, a velocity tilt, and a brief breath noise.
+  The breath bloom is unchanged.
+- **Bell.** Eight inharmonic partials with a strike tone and a brief strike noise.
+- **Hall.** A deterministic hall reverb on the bus (four comb filters into two all-pass sections)
+  adds a sense of space and a decaying tail after the notes end. A one-pass rich export mixes two
+  extra seconds of silence so the hall decays into it rather than being cut off mid-tail;
+  `--seconds` playback carries the same hall across pieces. The rich partials are band-limited to
+  the sample rate's Nyquist, so none fold back as a spurious tone.
+
+Rich is deterministic: the same seed, score, expression, intensity, sample rate, gesture set and
+sound always produce the same samples, independent of the buffer size a host mixes in. The noise
+and unison are pure functions of each note's identity and age, and `rich` is part of the
+determinism key. The house sound stays byte-identical to the shipped references; rich renders to a
+new file and never re-baselines the house listening pieces. The four timbres and the score-reading
+seam are unchanged — rich is a rendering style over the same instruments, not new ones.
 
 ## Install
 

@@ -113,6 +113,8 @@ namespace Mondocanto
         private int _pendingBar = -1;
         private int _pendingLevel;
         private float[] _mono = Array.Empty<float>();
+        // The rich sound's hall reverb, created on first write; the house sound leaves it null.
+        private HallReverb? _reverb;
         // The bow's last sounded attack per desk, carried across the joins of the current piece.
         private BowPerformer.Seed? _bowSeed;
         // The phrases each breathing voice already sounded, carried across the joins of the piece.
@@ -159,6 +161,7 @@ namespace Mondocanto
                 {
                     var snapshot = new PerformancePlan(_plan.Seed, _plan.IntensityLevel, _plan.Expression, _plan.SampleRate);
                     snapshot.Gestures = _plan.Gestures;
+                    snapshot.Sound = _plan.Sound;
                     return snapshot;
                 }
             }
@@ -183,6 +186,7 @@ namespace Mondocanto
             for (int i = 0; i < scores.Length; i++) _rotation.Add(CloneScore(scores[i]));
             _plan = new PerformancePlan(plan.Seed, plan.IntensityLevel, plan.Expression, sampleRate);
             _plan.Gestures = plan.Gestures;
+            _plan.Sound = plan.Sound;
             if (cues != null && cues.Count > 0)
             {
                 var ordered = new List<(long Bar, int Level)>(cues);
@@ -972,7 +976,7 @@ namespace Mondocanto
                 // Written order is not start-sample order: a rolled chord tone can be
                 // scheduled after a note on a later tick. Skip this note and keep going.
                 if (note.StartSample >= to || note.EndSample <= cursor) continue;
-                Synth.Add(note, _plan.SampleRate, cursor, chunk, _mono, offset);
+                Synth.Add(note, _plan.SampleRate, cursor, chunk, _mono, offset, _plan.Sound);
             }
         }
 
@@ -1056,9 +1060,12 @@ namespace Mondocanto
 
         private void Write(float[] interleaved, int channels, int frames, float volume)
         {
+            bool rich = _plan.Sound == Sound.Rich;
+            if (rich && _reverb == null) _reverb = new HallReverb(_plan.SampleRate);
             for (int i = 0; i < frames; i++)
             {
-                float sample = (float)Math.Tanh(_mono[i]) * volume;
+                double bus = rich ? _reverb!.Process(_mono[i]) : _mono[i];
+                float sample = (float)Math.Tanh(bus) * volume;
                 int at = i * channels;
                 for (int c = 0; c < channels; c++) interleaved[at + c] = sample;
             }
