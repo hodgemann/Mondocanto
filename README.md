@@ -1,4 +1,4 @@
-# Mondocanto 0.19.0
+# Mondocanto 0.20.0
 
 One performer for a written score.
 
@@ -270,7 +270,9 @@ is the engine's tick-array limit. An existing WAV file is still left untouched.
 
 The interpretive gestures are flags on `PerformancePlan.Gestures` (`HouseGestures`): Rubato,
 Roll, Lead, Voicing, Tenuto, Agogic, Breath, Hands and Bowing. The default is All. Written marks — tempo, pedal,
-phrase dynamics, articulation — are the page and always apply.
+phrase dynamics, articulation — are the page and always apply. BowCarry is an extra opt-in gesture
+(one bow's carry, below) that is **not** in All, so the default render and `--isolate all` never
+see it; add it explicitly with `--isolate all,bowcarry` or `--isolate bowcarry`.
 
 `--isolate` renders a subset for listening comparisons, comma-separated:
 
@@ -281,6 +283,8 @@ phrase dynamics, articulation — are the page and always apply.
 --isolate breath            # strings and horn breath between phrases
 --isolate hands             # the pianist's hands: reach rolls, late leaps, early release
 --isolate bowing            # the string section's bow: late bow changes
+--isolate bowcarry          # one bow's carry: mid-note bow changes on a long slur (opt-in)
+--isolate all,bowcarry      # the house reading plus one bow's carry
 --isolate none              # the page with no interpretive gesture
 ```
 
@@ -403,17 +407,46 @@ as written. With the Bowing gesture, at expression 100 and level 0:
   section. A note the bow has carried to that entrance or past it cannot stop before a phrase that
   has already begun, so it is left silent rather than sounding into another desk's entrance. A held
   note still releasing at the bar cannot be cut below its click-free release, so the entrance waits
-  out that release plus the lift. Only the breathing voice moves — its entrance and its later notes,
-  to keep the bow's spacing; a struck voice sharing the onset keeps its attack, so a lower-priority
-  struck voice there may speak first. A delay that would push a note past the end of 64-bit time
-  reports `conductor.time`. An entrance the bow still held pending has not breathed yet, so clamping
-  it to the bar still opens the lift. A return to an outer phrase after an inner one is no new
-  entrance: the voice already breathed it, even across successive joins.
+  out that release plus the lift. The whole onset re-times with the entrance so the melody still
+  leads: the breathing voice's entrance and its later notes move to keep the bow's spacing, a
+  lower-priority breathing voice sharing the onset waits with its whole pending spacing, and the
+  lower-priority struck voices there move with it too, their lead spacing preserved — piano damping
+  is settled again at the moved attacks, so a restrike that waited still damps its key at its new
+  attack. A higher-priority voice keeps its written attack (it outranks the melody and may speak
+  first), and a note that already sounded never moves. A delay that would push a note past the end
+  of 64-bit time reports `conductor.time`. An entrance the bow still held pending has not breathed
+  yet, so clamping it to the bar still opens the lift. A return to an outer phrase after an inner one
+  is no new entrance: the voice already breathed it, even across successive joins.
 
 The bow change scales with expression and the intensity response, like the other gestures, from
 nothing at expression 0. A bow change whose written time may fit within the rounding of a tempo
 mark is not reported. Neither the join re-spacing nor the breath lift moves a shipped piece: their
 strings are slurred, so the bow is identity on them.
+
+**One bow's carry (opt-in).** A real bow holds only so much sound: the BowCarry gesture models the
+change a long slur forces. It is not in the default gesture set, so the shipped renders — the
+prelude's strings are one ~27 s legato slur — never see it; turn it on with `--isolate bowcarry` or
+`--isolate all,bowcarry`. The house carry is 8 s of real sounding time (`HouseStyle.BowCarryMs`), a
+guideline like the bow change, not a law of the body; it is physical time and does not scale with
+expression. With the gesture, at expression 100:
+
+- **Mid-note change.** When the bow runs out inside a note, it changes there: the tone dips to 45 %
+  over 12 ms as the bow releases pressure, then re-grips and recovers to full over 60 ms
+  (`BowChangeDipFallMs`/`RiseMs`/`LevelPerMille`). The attack and end stay as written — a bow change
+  on a sustained tone is a dip, not a late note. A note longer than two carries changes again, each
+  measured from the last change. The dip sounds on every sound (house, rich and sampled).
+- **Boundary change.** When the bow runs out before an attack, the next note starts a fresh bow and
+  waits the reversal interval as any separate bow does; the lateness carries. A boundary the bow
+  reaches still on the string needs no wait.
+- **Across a join.** The bow start — the last bow-start attack or mid-note change — carries in the
+  desk's seed across successive joins, even when an earlier join dropped the note that finished
+  before its bar, so the next bow measures from where the bow really is. A change pushed past the
+  end of 64-bit time reports `conductor.time`.
+
+BowCarry exercises the same bow as Bowing, so the reversal timing applies under it too — a separate
+bow the page asks too fast also arrives late, and the lateness carries — and adds the carry on top.
+Expression 0, or BowCarry isolated out, is the page. The gesture raises no page notice: the carry
+is a playing choice, not a fault of the page, so the shipped pieces stay clean.
 
 ### Instruments
 
@@ -506,10 +539,16 @@ reports `samples:` and writes nothing; `house` and `rich` never need them.
 - **Strings.** VSCO-2-CE cello, viola and violin sections plus a solo violin (CC0). The recordings
   carry one player's deep amplitude vibrato, so the sustain is leveled to a steady section tone — a
   real section's vibrato desynchronizes across desks — while the bow catch and the pitch vibrato stay.
-  Sustained notes loop their take with an equal-power crossfade, so a long bow never runs out of sample
-  and the seam keeps the level; the loop ends before the take's recorded release, so it never dips into
-  the fade. A note's release follows the recorded bow lift's own contour (the vibrato smoothed out, a
-  lift only falls) rather than a linear ramp.
+  Sustained notes loop their take, so a long bow never runs out of sample. The loop points are chosen
+  by waveform correlation — the head window and the tail that wraps into it are aligned in phase (the
+  body length rounded to the take's pitch period) so the seam is level-stable, not left at fixed
+  attack/release points whose local correlation swings. The crossfade weights blend equal-power
+  (level-exact for uncorrelated material) toward linear (level-exact for the correlated material the
+  search chose) by the measured correlation, so the wrap neither dips nor bumps. A section take's
+  recorded bow-change dip is located before flattening levels it and excluded from the loop, so it
+  does not repeat once per pass; the loop ends before the take's recorded release, so it never dips
+  into the fade. A note's release follows the recorded bow lift's own contour (the vibrato smoothed
+  out, a lift only falls) rather than a linear ramp.
 - **Horn.** VSCO-2-CE french horn (CC0), sustained and staccato takes; a staccato note picks the
   staccato recording. Sustained notes loop and release like the strings.
 - **Bell.** VCSL tubular bells (CC0), with dynamic layers and round-robins, velocity-crossfaded.

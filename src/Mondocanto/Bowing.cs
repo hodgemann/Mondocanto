@@ -176,6 +176,8 @@ namespace Mondocanto
             public long[] Attack = Array.Empty<long>();
             public long[] End = Array.Empty<long>();
             public int[] Note = Array.Empty<int>();
+            /// <summary>Where each desk's current bow began: its last bow-start attack or mid-note change.</summary>
+            public long[] BowStart = Array.Empty<long>();
 
             /// <summary>Resizes to the page's desks, clearing the seed when the desk count changes.</summary>
             public void Ensure(int desks)
@@ -184,27 +186,33 @@ namespace Mondocanto
                 Attack = new long[desks];
                 End = new long[desks];
                 Note = new int[desks];
-                for (int d = 0; d < desks; d++) { Attack[d] = -1; Note[d] = -1; }
+                BowStart = new long[desks];
+                for (int d = 0; d < desks; d++) { Attack[d] = -1; Note[d] = -1; BowStart[d] = -1; }
             }
         }
 
         /// <summary>
         /// Moves the attacks of strings notes for the bow. <paramref name="realized"/> is in written
-        /// order (tick, pitch, voice, index); <paramref name="notes"/> is the written page. Returns
-        /// false when the timing overflows.
+        /// order (tick, pitch, voice, index); <paramref name="notes"/> is the written page. With
+        /// <paramref name="bowCarry"/> a bow also changes when it runs out: mid-note as a dip and
+        /// re-grip (<see cref="RealizedNote.BowChanges"/>), at the boundary with the reversal wait
+        /// when it runs out before an attack. Returns false when the timing overflows.
         /// </summary>
-        public static bool Shift(RealizedNote[] realized, ScoreNote[] notes, BowPlan plan, int sampleRate, long amount)
+        public static bool Shift(RealizedNote[] realized, ScoreNote[] notes, BowPlan plan, int sampleRate, long amount, bool bowCarry = false)
         {
             var lastAttack = new long[plan.Desks];
             var lastDelay = new long[plan.Desks];
             var lastEnd = new long[plan.Desks];
             var lastNote = new int[plan.Desks];
-            for (int d = 0; d < plan.Desks; d++) lastNote[d] = -1;
+            var bowStart = new long[plan.Desks];
+            for (int d = 0; d < plan.Desks; d++) { lastNote[d] = -1; bowStart[d] = -1; }
             try
             {
                 // Scale before rounding, so a low sample rate keeps the expression's share of the
                 // interval instead of truncating the unscaled milliseconds to nothing.
                 long need = (long)((BigInteger)HouseStyle.BowChangeMs * sampleRate * amount / 1000 / 1000);
+                // One bow's carry is physical sounding time: it does not scale with expression.
+                long carry = (long)((BigInteger)HouseStyle.BowCarryMs * sampleRate / 1000);
                 for (int i = 0; i < realized.Length; i++)
                 {
                     RealizedNote note = realized[i];
@@ -212,12 +220,13 @@ namespace Mondocanto
                     int desk = plan.Desk[note.Index];
                     if (desk < 0) continue;
                     int prev = lastNote[desk];
+                    bool slurred = prev >= 0 && BowPlanner.Slurred(notes[prev], notes[note.Index]);
                     long delay;
                     if (prev < 0)
                     {
                         delay = 0;
                     }
-                    else if (BowPlanner.Slurred(notes[prev], notes[note.Index]))
+                    else if (slurred)
                     {
                         // A slur carries its predecessor's delay: the bow never left the string, so
                         // the whole stroke moves together and the desk's attacks stay in order.
@@ -231,6 +240,37 @@ namespace Mondocanto
                         long earliest = checked(Math.Max(lastAttack[desk] + Math.Max(1L, need), lastEnd[desk]));
                         delay = note.StartSample < earliest ? checked(earliest - note.StartSample) : 0;
                     }
+                    List<long>? dips = null;
+                    if (bowCarry)
+                    {
+                        long attack = checked(note.StartSample + delay);
+                        if (!slurred || bowStart[desk] < 0)
+                        {
+                            bowStart[desk] = attack;
+                        }
+                        else if (checked(bowStart[desk] + carry) <= attack)
+                        {
+                            // The bow ran out before this attack: a new bow at the boundary waits
+                            // for the reversal, and the lateness carries as any bow change's does.
+                            long earliest = checked(Math.Max(lastAttack[desk] + Math.Max(1L, need), lastEnd[desk]));
+                            if (attack < earliest) delay = checked(earliest - note.StartSample);
+                            bowStart[desk] = checked(note.StartSample + delay);
+                        }
+                        // The bow overdraws inside this note: it changes mid-note, a dip and re-grip
+                        // at each carry limit, never a late attack. The bow restarts at each change.
+                        long end = checked(note.EndSample + delay);
+                        long at = checked(bowStart[desk] + carry);
+                        while (at < end)
+                        {
+                            (dips ??= new List<long>()).Add(at);
+                            at = checked(at + carry);
+                        }
+                        if (dips != null)
+                        {
+                            note.BowChanges = dips.ToArray();
+                            bowStart[desk] = dips[dips.Count - 1];
+                        }
+                    }
                     if (delay != 0)
                     {
                         note.StartSample = checked(note.StartSample + delay);
@@ -238,6 +278,10 @@ namespace Mondocanto
                         note.DecayEndSample = checked(note.DecayEndSample + delay);
                         if (note.EndSample <= note.StartSample) note.EndSample = checked(note.StartSample + 1);
                         if (note.DecayEndSample < note.EndSample) note.DecayEndSample = note.EndSample;
+                        realized[i] = note;
+                    }
+                    else if (dips != null)
+                    {
                         realized[i] = note;
                     }
                     // The written index, not the realized one: Slurred reads the written page.
@@ -266,9 +310,10 @@ namespace Mondocanto
         /// <paramref name="carry"/> remembers the seed across successive joins of one piece.
         /// </summary>
         public static bool Rejoin(List<ScheduledNote> kept, ScheduledNote[] before, Realization made, long shift,
-            ScoreNote[] notes, BowPlan plan, int sampleRate, long amount, long barAt, Seed? carry = null)
+            ScoreNote[] notes, BowPlan plan, int sampleRate, long amount, long barAt, Seed? carry = null, bool bowCarry = false)
         {
             long need = (long)((BigInteger)HouseStyle.BowChangeMs * sampleRate * amount / 1000 / 1000);
+            long carrySamples = (long)((BigInteger)HouseStyle.BowCarryMs * sampleRate / 1000);
             // The fresh reading's attack per written index: a clamped note's displacement from it is
             // the stroke's delay, which a slur carries.
             var fresh = new Dictionary<int, long>();
@@ -324,6 +369,53 @@ namespace Mondocanto
                     seedNote[desk] = note.Index;
                 }
             }
+            // Where each desk's bow began after its sounded notes: replay the carry over them in
+            // written order, so a mid-note change already scheduled (or already sounded) seeds the
+            // next bow instead of the note's attack. A bow start only moves forward along the line.
+            var seedBow = new long[plan.Desks];
+            for (int d = 0; d < plan.Desks; d++) seedBow[d] = -1;
+            if (bowCarry)
+            {
+                var sounded = new List<List<int>>();
+                for (int d = 0; d < plan.Desks; d++) sounded.Add(new List<int>());
+                for (int i = 0; i < before.Length; i++)
+                {
+                    ScheduledNote note = before[i];
+                    if (note.Timbre != Timbre.Strings || note.StartSample >= barAt) continue;
+                    if (note.EndSample <= note.StartSample) continue;
+                    int desk = plan.Desk[note.Index];
+                    if (desk >= 0 && desk < plan.Desks) sounded[desk].Add(i);
+                }
+                for (int d = 0; d < plan.Desks; d++)
+                {
+                    List<int> line = sounded[d];
+                    line.Sort(delegate (int a, int b)
+                    {
+                        int cmp = notes[before[a].Index].Start.CompareTo(notes[before[b].Index].Start);
+                        if (cmp != 0) return cmp;
+                        cmp = notes[before[a].Index].Pitch.CompareTo(notes[before[b].Index].Pitch);
+                        return cmp != 0 ? cmp : before[a].Index.CompareTo(before[b].Index);
+                    });
+                    long bow = -1;
+                    int prev = -1;
+                    foreach (int i in line)
+                    {
+                        ScheduledNote note = before[i];
+                        bool slurred = prev >= 0 && BowPlanner.Slurred(notes[prev], notes[note.Index]);
+                        if (!slurred || bow < 0) bow = note.StartSample;
+                        else if (Add(bow, carrySamples) <= note.StartSample) bow = note.StartSample;
+                        // A change at or past the note's bow end never sounded: it is no anchor for
+                        // the next bow (a breath cut or a join splice may have removed it).
+                        if (note.BowChanges != null && note.BowChanges.Length > 0)
+                        {
+                            long last = note.BowChanges[note.BowChanges.Length - 1];
+                            if (last < BowEnd(note)) bow = Math.Max(bow, last);
+                        }
+                        prev = note.Index;
+                    }
+                    seedBow[d] = bow;
+                }
+            }
             // A note an earlier join dropped is no longer in the schedule; the carried seed keeps
             // its sounded attack. Take the later of the two, then remember the merged seed for the
             // next join. Sounded attacks are a fact of the performance, so a second change on the
@@ -349,6 +441,11 @@ namespace Mondocanto
                             seedNote[d] = carry.Note[d];
                         }
                     }
+                    if (bowCarry)
+                    {
+                        seedBow[d] = Math.Max(seedBow[d], carry.BowStart[d]);
+                        carry.BowStart[d] = seedBow[d];
+                    }
                     carry.Attack[d] = seedAttack[d];
                     carry.End[d] = seedEnd[d];
                     carry.Note[d] = seedNote[d];
@@ -367,6 +464,7 @@ namespace Mondocanto
                 });
                 long lastAttack = seedAttack[d], lastEnd = seedEnd[d];
                 int lastNote = seedNote[d];
+                long bow = seedBow[d];
                 foreach (int k in line)
                 {
                     ScheduledNote note = kept[k];
@@ -456,6 +554,52 @@ namespace Mondocanto
                     // the attack; a note the fresh reading does not name keeps its sounding end. A
                     // slur tied at the same attack keeps the longer of the two ends.
                     long end = bowSpan.TryGetValue(note.Index, out long span) ? Add(attack, span) : kept[k].EndSample;
+                    if (bowCarry)
+                    {
+                        bool slurred = lastNote >= 0 && BowPlanner.Slurred(notes[lastNote], notes[note.Index]);
+                        if (!slurred || bow < 0)
+                        {
+                            bow = attack;
+                        }
+                        else if (Add(bow, carrySamples) <= attack)
+                        {
+                            // The bow ran out before this attack: the new bow waits for the reversal.
+                            long earliest = Add(lastAttack, Math.Max(1L, need));
+                            if (lastEnd > earliest) earliest = lastEnd;
+                            if (attack < earliest)
+                            {
+                                long extra = earliest - attack;
+                                ScheduledNote push = kept[k];
+                                if (push.StartSample > long.MaxValue - extra || push.EndSample > long.MaxValue - extra) return false;
+                                push.StartSample += extra;
+                                push.EndSample += extra;
+                                push.DecayEndSample = Add(push.DecayEndSample, extra);
+                                push.UndampedEndSample = Add(push.UndampedEndSample, extra);
+                                push.BowEndSample = Add(push.BowEndSample, extra);
+                                if (push.EndSample <= push.StartSample) push.EndSample = Add(push.StartSample, 1);
+                                if (push.DecayEndSample < push.EndSample) push.DecayEndSample = push.EndSample;
+                                kept[k] = push;
+                                attack = earliest;
+                                end = bowSpan.TryGetValue(note.Index, out long pushedSpan) ? Add(attack, pushedSpan) : kept[k].EndSample;
+                            }
+                            bow = attack;
+                        }
+                        // Mid-note changes are recomputed from the seeded bow, not carried from the
+                        // fresh reading: the join's clamps and pushes moved the stroke. The bow
+                        // overdraws inside the note at each carry limit — a dip, never a late attack.
+                        long bowEnd = BowEnd(kept[k]);
+                        long at = Add(bow, carrySamples);
+                        List<long>? dips = null;
+                        while (at < bowEnd)
+                        {
+                            (dips ??= new List<long>()).Add(at);
+                            at = Add(at, carrySamples);
+                        }
+                        ScheduledNote changed = kept[k];
+                        changed.BowChanges = dips?.ToArray();
+                        kept[k] = changed;
+                        if (dips != null) bow = dips[dips.Count - 1];
+                    }
                     if (attack == lastAttack && lastEnd > end) end = lastEnd;
                     lastAttack = attack;
                     lastEnd = end;
@@ -463,6 +607,98 @@ namespace Mondocanto
                 }
             }
             return true;
+        }
+
+        /// <summary>
+        /// Reconciles the carry dips on the final fresh schedule, after the breath has cut tails.
+        /// A change the cut removed never sounds, and a breath entrance lifts the bow and starts a
+        /// fresh one, so the dips are recomputed from the real attacks and bow ends rather than left
+        /// as the bow read them before the cut. Attacks are not moved here — the breath settled them.
+        /// </summary>
+        public static void PlaceDips(RealizedNote[] realized, ScoreNote[] notes, BowPlan plan, int sampleRate)
+        {
+            long carry = (long)((BigInteger)HouseStyle.BowCarryMs * sampleRate / 1000);
+            var bowStart = new long[plan.Desks];
+            var lastNote = new int[plan.Desks];
+            for (int d = 0; d < plan.Desks; d++) { bowStart[d] = -1; lastNote[d] = -1; }
+            for (int i = 0; i < realized.Length; i++)
+            {
+                RealizedNote note = realized[i];
+                if (note.Timbre != Timbre.Strings) continue;
+                int desk = plan.Desk[note.Index];
+                if (desk < 0) continue;
+                bool slurred = lastNote[desk] >= 0 && BowPlanner.Slurred(notes[lastNote[desk]], notes[note.Index]);
+                long attack = note.StartSample;
+                if (!slurred || bowStart[desk] < 0 || note.BreathPerMille > 0) bowStart[desk] = attack;
+                else if (Add(bowStart[desk], carry) <= attack) bowStart[desk] = attack;
+                long bowEnd = note.BowEndSample > attack ? note.BowEndSample : note.EndSample;
+                long at = Add(bowStart[desk], carry);
+                List<long>? dips = null;
+                while (at < bowEnd) { (dips ??= new List<long>()).Add(at); at = Add(at, carry); }
+                note.BowChanges = dips?.ToArray();
+                if (dips != null) bowStart[desk] = dips[dips.Count - 1];
+                realized[i] = note;
+                lastNote[desk] = note.Index;
+            }
+        }
+
+        /// <summary>
+        /// Reconciles the carry dips on the joined schedule after the breath re-timed an onset. A
+        /// held note's changes past its (possibly cut) bow end are dropped — they never sound — and
+        /// the pending notes' changes are recomputed from the seeded bow clock on their final attacks
+        /// and bow ends, never slid by the breath's delay. The seed carries the sounded bow facts;
+        /// the next join re-reads the recomputed changes from the schedule.
+        /// </summary>
+        public static void PlaceDipsJoined(List<ScheduledNote> kept, ScoreNote[] notes, BowPlan plan, int sampleRate, long barAt, Seed? carry)
+        {
+            long carrySamples = (long)((BigInteger)HouseStyle.BowCarryMs * sampleRate / 1000);
+            for (int k = 0; k < kept.Count; k++)
+            {
+                ScheduledNote note = kept[k];
+                if (note.Timbre != Timbre.Strings || note.StartSample >= barAt || note.BowChanges == null) continue;
+                long bowEnd = BowEnd(note);
+                var keep = new List<long>();
+                foreach (long c in note.BowChanges) if (c < bowEnd) keep.Add(c);
+                note.BowChanges = keep.Count > 0 ? keep.ToArray() : null;
+                kept[k] = note;
+            }
+            var byDesk = new List<List<int>>();
+            for (int d = 0; d < plan.Desks; d++) byDesk.Add(new List<int>());
+            for (int k = 0; k < kept.Count; k++)
+            {
+                if (kept[k].Timbre != Timbre.Strings || kept[k].StartSample < barAt) continue;
+                int desk = plan.Desk[kept[k].Index];
+                if (desk >= 0 && desk < plan.Desks) byDesk[desk].Add(k);
+            }
+            for (int d = 0; d < plan.Desks; d++)
+            {
+                List<int> line = byDesk[d];
+                line.Sort(delegate (int a, int b)
+                {
+                    int cmp = notes[kept[a].Index].Start.CompareTo(notes[kept[b].Index].Start);
+                    if (cmp != 0) return cmp;
+                    cmp = notes[kept[a].Index].Pitch.CompareTo(notes[kept[b].Index].Pitch);
+                    return cmp != 0 ? cmp : kept[a].Index.CompareTo(kept[b].Index);
+                });
+                long bow = carry != null && d < carry.BowStart.Length ? carry.BowStart[d] : -1;
+                int lastNote = carry != null && d < carry.Note.Length ? carry.Note[d] : -1;
+                foreach (int k in line)
+                {
+                    ScheduledNote note = kept[k];
+                    bool slurred = lastNote >= 0 && BowPlanner.Slurred(notes[lastNote], notes[note.Index]);
+                    long attack = note.StartSample;
+                    if (!slurred || bow < 0 || note.BreathPerMille > 0) bow = attack;
+                    else if (Add(bow, carrySamples) <= attack) bow = attack;
+                    long bowEnd = BowEnd(note);
+                    long at = Add(bow, carrySamples);
+                    List<long>? dips = null;
+                    while (at < bowEnd) { (dips ??= new List<long>()).Add(at); at = Add(at, carrySamples); }
+                    note.BowChanges = dips?.ToArray();
+                    if (dips != null) bow = dips[dips.Count - 1];
+                    kept[k] = note;
+                    lastNote = note.Index;
+                }
+            }
         }
 
         /// <summary>A sum that saturates at the end of 64-bit time, like a ring tail, instead of overflowing.</summary>

@@ -38,6 +38,13 @@ namespace Mondocanto
         /// bow can manage is left as written.
         /// </summary>
         Bowing = 256,
+        /// <summary>
+        /// One bow's carry (opt-in, not in <see cref="All"/>): a bow that sounds longer than
+        /// <see cref="HouseStyle.BowCarryMs"/> changes — mid-note as a brief dip and re-grip, or at
+        /// the note boundary with the reversal wait when it runs out before an attack. The shipped
+        /// gesture set never sees it, so the shipped renders are unchanged.
+        /// </summary>
+        BowCarry = 512,
         All = Rubato | Roll | Lead | Voicing | Tenuto | Agogic | Breath | Hands | Bowing,
     }
 
@@ -122,6 +129,12 @@ namespace Mondocanto
         /// at this end, not at the tail the finger holds past it.
         /// </summary>
         public long BowEndSample;
+        /// <summary>
+        /// Mid-note bow changes (the opt-in BowCarry gesture): the sample positions where the bow
+        /// runs out inside this note and changes with a dip and re-grip. Null when the bow carries
+        /// the whole note.
+        /// </summary>
+        public long[]? BowChanges;
     }
 
     /// <summary>One performance of a score, in sample indexes measured from the start of the piece.</summary>
@@ -616,12 +629,13 @@ namespace Mondocanto
 
             // The bow moves strings attacks after the hands and before the agogic tails measure
             // their spans, so a late bow change keeps the note's length and the tail follows it.
-            bool bowing = plan.Expression > 0 && (plan.Gestures & HouseGestures.Bowing) != 0;
+            bool bowing = plan.Expression > 0 && (plan.Gestures & (HouseGestures.Bowing | HouseGestures.BowCarry)) != 0;
             BowPlan? bowPlan = null;
             if (bowing && amount > 0)
             {
                 bowPlan = BowPlanner.Plan(score);
-                if (!BowPerformer.Shift(realized, notes, bowPlan, plan.SampleRate, amount))
+                if (!BowPerformer.Shift(realized, notes, bowPlan, plan.SampleRate, amount,
+                    (plan.Gestures & HouseGestures.BowCarry) != 0))
                 {
                     issues.Add("music.bow: the bow timing does not fit in 64-bit sample time");
                     return new Realization();
@@ -663,6 +677,10 @@ namespace Mondocanto
 
             if (plan.Expression > 0 && (plan.Gestures & HouseGestures.Breath) != 0)
                 Breathe(realized, phrases, plan, response);
+
+            // The breath cut tails and lifted bows: reconcile the carry dips on the final bow ends.
+            if (bowPlan != null && (plan.Gestures & HouseGestures.BowCarry) != 0)
+                BowPerformer.PlaceDips(realized, notes, bowPlan, plan.SampleRate);
 
             // The conductor re-damps a key when a bar-line change adds or drops its restrike.
             for (int i = 0; i < realized.Length; i++) realized[i].UndampedEndSample = realized[i].EndSample;
@@ -782,11 +800,14 @@ namespace Mondocanto
         /// already breathed before the bar is no new entrance, so a return to an outer phrase after an
         /// inner one is left alone. A held note keeps the end the join spliced for it: it cannot be
         /// cut below its click-free release, so the entrance waits out that release plus the lift.
-        /// Only the breathing voice moves — its entrance and its following notes, to keep the bow's
-        /// spacing; a struck voice sharing the onset keeps its attack. Returns false when the delay
-        /// would push a note past the end of 64-bit time.
+        /// The whole onset re-times with the entrance so the melody still leads: the breathing voice's
+        /// entrance and following notes move to keep the bow's spacing, a lower-priority breathing
+        /// voice at the onset waits with its whole pending spacing, and lower-priority struck voices
+        /// there move with their lead spacing preserved (the conductor re-settles piano damping after
+        /// the move). Higher-priority voices and notes that already sounded never move. Returns false
+        /// when the delay would push a note past the end of 64-bit time.
         /// </summary>
-        internal static bool BreatheJoined(List<ScheduledNote> kept, PhraseMark[] phrases, PerformancePlan plan, int response, long barAt,
+        internal static bool BreatheJoined(List<ScheduledNote> kept, PhraseMark[] phrases, Voice[] voices, PerformancePlan plan, int response, long barAt,
             ScheduledNote[] before, Dictionary<int, HashSet<int>>? carry = null)
         {
             long amount = (long)((System.Numerics.BigInteger)plan.Expression * response / 100);
@@ -844,24 +865,40 @@ namespace Mondocanto
                 int winner = FindWinningPhrase(phrases, kept[order[i]].Tick);
                 if (winner >= 0)
                 {
+                    // The breathing voices entering this phrase at this onset, highest priority
+                    // first: the melody's entrance re-times the whole onset, lower ranks wait behind.
+                    var entering = new List<int>();
+                    var listed = new HashSet<int>();
                     for (int a = i; a < end; a++)
                     {
-                        ScheduledNote note = kept[order[a]];
-                        if (note.Timbre != Timbre.Strings && note.Timbre != Timbre.Horn) continue;
-                        int voice = note.Voice;
+                        ScheduledNote candidate = kept[order[a]];
+                        if (candidate.Timbre != Timbre.Strings && candidate.Timbre != Timbre.Horn) continue;
+                        if (!listed.Add(candidate.Voice)) continue;
+                        if (started.TryGetValue(candidate.Voice, out HashSet<int>? already) && already.Contains(winner)) continue;
+                        entering.Add(candidate.Voice);
+                    }
+                    entering.Sort(delegate (int x, int y)
+                    {
+                        int cmp = voices[y].Priority.CompareTo(voices[x].Priority);
+                        return cmp != 0 ? cmp : x.CompareTo(y);
+                    });
+                    foreach (int voice in entering)
+                    {
                         HashSet<int>? seen;
                         if (!started.TryGetValue(voice, out seen)) { seen = new HashSet<int>(); started[voice] = seen; }
-                        if (!seen.Add(winner)) continue;
+                        seen.Add(winner);
+                        Timbre timbre = Timbre.Strings;
+                        for (int a = i; a < end; a++)
+                            if (kept[order[a]].Voice == voice) { timbre = kept[order[a]].Timbre; break; }
                         long anchor = long.MaxValue;
                         for (int c = i; c < order.Count; c++)
                             if (kept[order[c]].Voice == voice && kept[order[c]].StartSample < anchor) anchor = kept[order[c]].StartSample;
-                        int liftMs = note.Timbre == Timbre.Horn ? HouseStyle.BreathLiftMsHornAtExpression100
+                        int liftMs = timbre == Timbre.Horn ? HouseStyle.BreathLiftMsHornAtExpression100
                             : HouseStyle.BreathLiftMsStringsAtExpression100;
                         System.Numerics.BigInteger lift = (System.Numerics.BigInteger)amount * plan.SampleRate * liftMs / 1000 / 1000;
                         // A held note still releasing at the bar cannot stop before its click-free
                         // splice floor. The entrance waits out that release plus the lift, and the
-                        // breathing voice's later notes move with it so the bow's spacing holds. Only
-                        // the breathing voice moves: a struck voice sharing the onset keeps its attack.
+                        // breathing voice's later notes move with it so the bow's spacing holds.
                         long entrance = anchor;
                         for (int p = 0; p < i; p++)
                         {
@@ -881,15 +918,43 @@ namespace Mondocanto
                                 // Only the breathing voice's pending notes move; a note that already
                                 // sounded keeps its attack (the lead can place it in this suffix).
                                 if (move.Voice != voice || move.StartSample < barAt) continue;
-                                if (move.EndSample > long.MaxValue - delta || move.DecayEndSample > long.MaxValue - delta
-                                    || move.UndampedEndSample > long.MaxValue - delta)
-                                    return false;
-                                move.StartSample += delta;
-                                move.EndSample += delta;
-                                move.DecayEndSample += delta;
-                                move.UndampedEndSample += delta;
-                                move.BowEndSample = Add(move.BowEndSample, delta);
+                                if (!MoveBy(ref move, delta)) return false;
                                 kept[at] = move;
+                            }
+                            // The whole onset re-times so the melody still leads: every lower-priority
+                            // voice sharing this written onset waits behind the entrance. A breathing
+                            // follower moves its whole pending spacing (the bow/breath holds together);
+                            // a struck follower moves only this onset — the conductor re-settles piano
+                            // damping at the moved attacks afterwards.
+                            var followers = new List<int>();
+                            var followerSeen = new HashSet<int>();
+                            for (int c = i; c < end; c++)
+                            {
+                                ScheduledNote share = kept[order[c]];
+                                if (share.Voice == voice || share.StartSample < barAt) continue;
+                                if (voices[share.Voice].Priority >= voices[voice].Priority) continue;
+                                if (followerSeen.Add(share.Voice)) followers.Add(share.Voice);
+                            }
+                            followers.Sort();
+                            foreach (int follower in followers)
+                            {
+                                bool breathes = false;
+                                for (int c = i; c < end; c++)
+                                    if (kept[order[c]].Voice == follower)
+                                    {
+                                        Timbre t = kept[order[c]].Timbre;
+                                        breathes = t == Timbre.Strings || t == Timbre.Horn;
+                                        break;
+                                    }
+                                for (int c = i; c < order.Count; c++)
+                                {
+                                    int at = order[c];
+                                    ScheduledNote move = kept[at];
+                                    if (move.Voice != follower || move.StartSample < barAt) continue;
+                                    if (!breathes && move.Tick != kept[order[i]].Tick) continue;
+                                    if (!MoveBy(ref move, delta)) return false;
+                                    kept[at] = move;
+                                }
                             }
                             anchor = entrance;
                         }
@@ -928,6 +993,25 @@ namespace Mondocanto
         private static long Add(long a, long b)
         {
             return a > long.MaxValue - b ? long.MaxValue : a + b;
+        }
+
+        /// <summary>
+        /// Moves a pending note by a breath entrance's delay, all its times together (the bow changes
+        /// ride with the note). False when the move would push a time past the end of 64-bit time.
+        /// </summary>
+        private static bool MoveBy(ref ScheduledNote note, long delta)
+        {
+            if (note.EndSample > long.MaxValue - delta || note.DecayEndSample > long.MaxValue - delta
+                || note.UndampedEndSample > long.MaxValue - delta)
+                return false;
+            note.StartSample += delta;
+            note.EndSample += delta;
+            note.DecayEndSample += delta;
+            note.UndampedEndSample += delta;
+            note.BowEndSample = Add(note.BowEndSample, delta);
+            // Bow changes are not slid with the note: a breath move changes where the bow really is,
+            // so the conductor recomputes them from the seeded bow clock on the final attacks.
+            return true;
         }
 
         private static int FindWinningPhrase(PhraseMark[] phrases, long tick)

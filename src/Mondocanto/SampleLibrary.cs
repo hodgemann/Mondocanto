@@ -18,6 +18,13 @@ namespace Mondocanto
         /// carry one player's amplitude vibrato; a soloist's or horn's own swell is left as recorded.</summary>
         public bool Flatten;
         public long LoopStart, LoopEnd, Xfade;   // source frames
+        /// <summary>
+        /// The normalized waveform correlation between the loop's head and tail windows, measured
+        /// when the loop points were chosen (0 when the fixed fallback points are kept). The seam
+        /// crossfade blends linear weights (level-exact for correlated material) toward equal-power
+        /// (level-exact for uncorrelated material) by this, so the wrap neither dips nor bumps.
+        /// </summary>
+        public double LoopCorrelation;
         public float[]? Data;                      // decoded mono, cached
         public int Rate;
         public long Frames;
@@ -161,7 +168,21 @@ namespace Mondocanto
                     take.Xfade = Math.Min((long)(take.Rate * 0.3), body / 4);
                     if (take.LoopEnd <= take.LoopStart || take.Xfade <= 0) take.Loop = false;
                 }
-                if (take.Loop && take.Flatten && take.Frames > 0) FlattenSustain(take, mono);
+                if (take.Loop && take.Frames > 0)
+                {
+                    // Choose the loop points by waveform correlation rather than fixing them at the
+                    // attack and release: correlated head/tail windows make the seam level-stable.
+                    // A section take's recorded bow-change dip is located before flattening levels
+                    // it (the timbral artifact survives the leveling) and excluded from the loop so
+                    // it does not repeat once per pass.
+                    long spanA = take.LoopStart, spanB = take.LoopEnd;
+                    if (take.Flatten)
+                    {
+                        (spanA, spanB) = DipFreeSpan(take, mono);
+                        FlattenSustain(take, mono);
+                    }
+                    ChooseLoop(take, mono, spanA, spanB);
+                }
                 // Publish the data last: a reader that sees Data non-null (the fast path above) is
                 // guaranteed to see Rate, Frames, ReleaseOnset, the contour and the loop points too.
                 System.Threading.Volatile.Write(ref take.Data, mono);
@@ -310,6 +331,133 @@ namespace Mondocanto
                 if (i < ramp) g = 1 + (g - 1) * i / ramp;
                 data[start + i] = (float)(data[start + i] * g);
             }
+        }
+
+        /// <summary>
+        /// The longest span of the settled sustain that avoids a recorded bow-change dip, read on
+        /// the take before flattening levels it. A dip is a broad, deep envelope fall (below 0.45 of
+        /// the sustain median for at least 120 ms) — wide enough to tell from the take's musical
+        /// vibrato troughs, which are briefer. Returns the whole sustain when no dip-free span long
+        /// enough to loop fits, so flattening's softened dip is kept rather than a too-short loop.
+        /// </summary>
+        private static (long a, long b) DipFreeSpan(SampleTake take, float[] data)
+        {
+            long start = take.LoopStart, end = take.LoopEnd;
+            long n = end - start;
+            int rate = take.Rate;
+            int w = Math.Max(1, rate / 25);
+            if (n < 4 * w) return (start, end);
+            double[] env = SquaredEnvelope(data, start, n, w);
+            var sorted = (double[])env.Clone();
+            Array.Sort(sorted);
+            double med = sorted[sorted.Length / 2];
+            if (med <= 0) return (start, end);
+            double th = med * 0.45;
+            // SquaredEnvelope is one value per sample, so the run length and the span coordinates
+            // are in samples (w is only its smoothing window, not a hop).
+            int minRun = Math.Max(1, rate * 120 / 1000);
+            var dips = new List<(long a, long b)>();
+            int k = 0;
+            while (k < env.Length)
+            {
+                if (env[k] < th)
+                {
+                    int s = k;
+                    while (k < env.Length && env[k] < th) k++;
+                    if (k - s >= minRun) dips.Add((start + s, start + k));
+                }
+                else k++;
+            }
+            if (dips.Count == 0) return (start, end);
+            long minSpan = take.Xfade + Math.Max(take.Xfade, rate / 2);
+            long bestA = start, bestB = start, bestLen = -1, cursor = start;
+            foreach ((long a, long b) in dips)
+            {
+                long gapB = Math.Min(a, end);
+                if (gapB - cursor > bestLen) { bestLen = gapB - cursor; bestA = cursor; bestB = gapB; }
+                cursor = Math.Max(cursor, b);
+            }
+            if (end - cursor > bestLen) { bestLen = end - cursor; bestA = cursor; bestB = end; }
+            return bestLen >= minSpan ? (bestA, bestB) : (start, end);
+        }
+
+        /// <summary>
+        /// Chooses the loop points within <paramref name="a"/>..<paramref name="b"/> by waveform
+        /// correlation: the head window at the loop start and the tail window that wraps into it
+        /// should be as alike as possible, so the crossfade seam is level-stable. Candidate body
+        /// lengths are rounded to the take's pitch period (estimated by autocorrelation) so the
+        /// wrap lands in phase; the start is scanned across the span and the best-correlated pair
+        /// wins (longest body, then earliest start, on ties). A pure function of the decoded take.
+        /// </summary>
+        private static void ChooseLoop(SampleTake take, float[] data, long a, long b)
+        {
+            take.LoopCorrelation = 0;
+            long region = b - a;
+            long xf = take.Xfade;
+            int rate = take.Rate;
+            long minL = Math.Max(xf, rate / 2);
+            if (region < xf + minL || xf <= 0) return;   // too short to search: keep the fixed points
+            long avail = region - xf;
+            int period = EstimatePeriod(data, a + region / 4, Math.Min(region / 2, rate), rate);
+            if (period < 1) period = 1;
+            double bestRho = -1;
+            long bestLs = take.LoopStart, bestL = avail;
+            foreach (double frac in new[] { 1.0, 0.75, 0.5 })
+            {
+                long L = (long)(avail * frac);
+                L = Math.Max(minL, L / period * period);
+                if (L + xf > region) continue;
+                long lsMax = b - xf - L;
+                if (lsMax < a) continue;
+                long step = Math.Max(1, (lsMax - a) / 256);
+                for (long ls = a; ls <= lsMax; ls += step)
+                {
+                    double rho = Correlate(data, ls, ls + L, xf);
+                    if (rho > bestRho) { bestRho = rho; bestLs = ls; bestL = L; }
+                }
+                double endRho = Correlate(data, lsMax, lsMax + L, xf);
+                if (endRho > bestRho) { bestRho = endRho; bestLs = lsMax; bestL = L; }
+            }
+            if (bestRho < 0) return;
+            take.LoopStart = bestLs;
+            take.LoopEnd = bestLs + bestL + xf;
+            take.Xfade = xf;
+            take.LoopCorrelation = bestRho;
+        }
+
+        /// <summary>The pitch period in source frames, by autocorrelation of a sustain window.</summary>
+        private static int EstimatePeriod(float[] data, long offset, long n, int rate)
+        {
+            int minLag = Math.Max(1, rate / 1000);
+            int maxLag = Math.Max(minLag + 1, rate / 20);
+            long window = Math.Min(n - maxLag, 4096);
+            if (window < 64) return rate / 100;
+            double best = -1;
+            int bestLag = rate / 100;
+            for (int lag = minLag; lag <= maxLag; lag++)
+            {
+                double s = 0, e1 = 0, e2 = 0;
+                for (long j = 0; j < window; j += 2)
+                {
+                    double u = data[offset + j], v = data[offset + j + lag];
+                    s += u * v; e1 += u * u; e2 += v * v;
+                }
+                double rho = e1 > 0 && e2 > 0 ? s / Math.Sqrt(e1 * e2) : 0;
+                if (rho > best) { best = rho; bestLag = lag; }
+            }
+            return bestLag;
+        }
+
+        /// <summary>Normalized cross-correlation of two equal-length windows, subsampled for speed.</summary>
+        private static double Correlate(float[] data, long i, long j, long len)
+        {
+            double s = 0, e1 = 0, e2 = 0;
+            for (long k = 0; k < len; k += 4)
+            {
+                double u = data[i + k], v = data[j + k];
+                s += u * v; e1 += u * u; e2 += v * v;
+            }
+            return e1 > 0 && e2 > 0 ? s / Math.Sqrt(e1 * e2) : 0;
         }
 
         // ---- piano ----

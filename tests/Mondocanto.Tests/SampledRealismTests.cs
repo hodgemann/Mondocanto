@@ -304,6 +304,156 @@ public class SampledRealismTests
         Assert.That(seam2 / sustain, Is.GreaterThan(0.85), "the wrapped seam must not dip");
     }
 
+    // ---- the loop points are chosen by waveform correlation ----
+
+    [Test]
+    public void Loop_Points_Are_Chosen_By_Waveform_Correlation()
+    {
+        // A steady periodic take: the head and tail windows can be aligned in phase, so the chosen
+        // loop points must carry a high measured correlation (the fixed fallback points carry 0).
+        string cel = Dir("vsco2ce", "Strings", "Cello Section", "susvib");
+        SustainThenRelease(Path.Combine(cel, "susvib_A2_v1_1.wav"), 220, sustainSecs: 3.0, releaseSecs: 0.5);
+        var lib = SampleLibrary.Load(_root);
+        Assert.That(lib, Is.Not.Null);
+        SampledVoice.SetLibrary(lib);
+        SampleTake take = lib!.Strings[0].Takes[0];
+        lib.EnsureDecoded(take);
+        Assert.That(take.LoopCorrelation, Is.GreaterThan(0.9), "a periodic take must yield correlated loop points");
+        Assert.That(take.LoopStart, Is.GreaterThanOrEqualTo((long)(take.Rate * 0.8)), "the loop stays past the attack");
+        Assert.That(take.LoopEnd, Is.LessThanOrEqualTo(take.ReleaseOnset), "the loop stays before the release");
+    }
+
+    [Test]
+    public void The_Correlated_Seam_Is_Level_Stable()
+    {
+        string cel = Dir("vsco2ce", "Strings", "Cello Section", "susvib");
+        SustainThenRelease(Path.Combine(cel, "susvib_A2_v1_1.wav"), 220, sustainSecs: 3.0, releaseSecs: 0.5);
+        SampledVoice.SetLibrary(SampleLibrary.Load(_root));
+        float[] note = Render(Timbre.Strings, 57, 100, 44100, 220500);   // 5 s, well past the 3 s take
+        double min = double.MaxValue, max = 0;
+        for (int k = 2; k < 18; k++)   // 0.5 s .. 4.5 s: the looping sustain, away from catch and release
+        {
+            double e = Energy(note, k * 11025, (k + 1) * 11025);
+            min = Math.Min(min, e); max = Math.Max(max, e);
+        }
+        Assert.That(min / max, Is.GreaterThan(0.9), "the correlated seam must not swing the sustain level");
+    }
+
+    [Test]
+    public void A_Recorded_Bow_Change_Dip_Is_Excluded_From_The_Loop()
+    {
+        // A section take with a broad bow-change dip in the sustain. The dip is located before
+        // flattening levels it and excluded from the loop, so it does not repeat once per pass.
+        string cel = Dir("vsco2ce", "Strings", "Cello Section", "susvib");
+        DipSustain(Path.Combine(cel, "susvib_A2_v1_1.wav"), 220);
+        var lib = SampleLibrary.Load(_root);
+        Assert.That(lib, Is.Not.Null);
+        SampledVoice.SetLibrary(lib);
+        SampleTake take = lib!.Strings[0].Takes[0];
+        lib.EnsureDecoded(take);
+        // The dip sits at 1.05..1.30 s; the loop must start after it (the only long dip-free span).
+        Assert.That(take.LoopStart, Is.GreaterThanOrEqualTo((long)(1.30 * take.Rate)),
+            "the loop must avoid the recorded bow-change dip");
+        Assert.That(take.LoopCorrelation, Is.GreaterThan(0.8));
+    }
+
+    [Test]
+    public void Loop_Search_Is_Deterministic_And_Chunk_Independent()
+    {
+        string cel = Dir("vsco2ce", "Strings", "Cello Section", "susvib");
+        VibratoSustain(Path.Combine(cel, "susvib_A2_v1_1.wav"), 220, sustainSecs: 2.5, releaseSecs: 0.5);
+        SampledVoice.SetLibrary(SampleLibrary.Load(_root));
+        float[] a = Render(Timbre.Strings, 57, 100, 44100, 198450);
+        float[] b = Render(Timbre.Strings, 57, 100, 44100, 198450);
+        Assert.That(a, Is.EqualTo(b));
+        var chunked = new float[198450];
+        for (int at = 0; at < 198450; at += 97)
+        {
+            int n = Math.Min(97, 198450 - at);
+            Synth.Add(Timbre.Strings, 57, 100, 0, 198450, 44100, at, n, chunked, at, -1, 0, Sound.Sampled);
+        }
+        Assert.That(chunked, Is.EqualTo(a));
+    }
+
+    [Test]
+    public void A_Mid_Sustain_Bow_Change_Dip_Is_Excluded_From_The_Loop_Body()
+    {
+        // A long steady sustain with a broad dip in the MIDDLE (not near the loop start, so
+        // correlation alone would not move past it). The loop body must avoid the dip.
+        string cel = Dir("vsco2ce", "Strings", "Cello Section", "susvib");
+        MidDipSustain(Path.Combine(cel, "susvib_A2_v1_1.wav"), 220);
+        var lib = SampleLibrary.Load(_root);
+        Assert.That(lib, Is.Not.Null);
+        SampledVoice.SetLibrary(lib);
+        SampleTake take = lib!.Strings[0].Takes[0];
+        lib.EnsureDecoded(take);
+        // The dip sits at 1.55..1.80 s; the only long dip-free span starts at 1.80 s.
+        Assert.That(take.LoopStart, Is.GreaterThanOrEqualTo((long)(1.80 * take.Rate)),
+            "the loop body must exclude a mid-sustain bow-change dip");
+    }
+
+    [Test]
+    public void A_Brief_Trough_Does_Not_Shrink_The_Loop()
+    {
+        // A 30 ms trough is musical vibrato, not a bow change: it must not fragment the span.
+        string cel = Dir("vsco2ce", "Strings", "Cello Section", "susvib");
+        MidDipSustain(Path.Combine(cel, "susvib_A2_v1_1.wav"), 220, dipSecs: 0.03);
+        var lib = SampleLibrary.Load(_root);
+        SampledVoice.SetLibrary(lib);
+        SampleTake take = lib!.Strings[0].Takes[0];
+        lib.EnsureDecoded(take);
+        Assert.That(take.LoopStart, Is.LessThan((long)(1.55 * take.Rate)),
+            "a brief trough must not push the loop past the whole pre-dip sustain");
+    }
+
+    // A section take: bow catch, steady tone, a broad bow-change dip, steady tone, recorded release.
+    private static void DipSustain(string path, double freq, int rate = 44100)
+    {
+        var samples = new List<double>();
+        void Tone(double secs, double amp)
+        {
+            int start = samples.Count;
+            for (int i = 0; i < (int)(secs * rate); i++)
+                samples.Add(amp * Math.Sin(2.0 * Math.PI * freq * (start + i) / rate));
+        }
+        for (int i = 0; i < (int)(0.05 * rate); i++)
+            samples.Add(0.6 * (i / (0.05 * rate)) * Math.Sin(2.0 * Math.PI * freq * i / rate));
+        Tone(1.0, 0.6);
+        Tone(0.25, 0.1);   // the bow-change dip
+        Tone(1.5, 0.6);
+        int sn = samples.Count;
+        for (int i = 0; i < (int)(0.5 * rate); i++)
+        {
+            double p = (double)i / (0.5 * rate);
+            samples.Add(0.6 * Math.Pow(1.0 - p, 3.0) * Math.Sin(2.0 * Math.PI * freq * (sn + i) / rate));
+        }
+        Wav(path, rate, samples);
+    }
+
+    // A long steady sustain with a dip in the middle: catch, 1.5 s tone, dip, 1.5 s tone, release.
+    private static void MidDipSustain(string path, double freq, double dipSecs = 0.25, int rate = 44100)
+    {
+        var samples = new List<double>();
+        void Tone(double secs, double amp)
+        {
+            int start = samples.Count;
+            for (int i = 0; i < (int)(secs * rate); i++)
+                samples.Add(amp * Math.Sin(2.0 * Math.PI * freq * (start + i) / rate));
+        }
+        for (int i = 0; i < (int)(0.05 * rate); i++)
+            samples.Add(0.6 * (i / (0.05 * rate)) * Math.Sin(2.0 * Math.PI * freq * i / rate));
+        Tone(1.5, 0.6);
+        Tone(dipSecs, 0.1);
+        Tone(1.5, 0.6);
+        int sn = samples.Count;
+        for (int i = 0; i < (int)(0.5 * rate); i++)
+        {
+            double p = (double)i / (0.5 * rate);
+            samples.Add(0.6 * Math.Pow(1.0 - p, 3.0) * Math.Sin(2.0 * Math.PI * freq * (sn + i) / rate));
+        }
+        Wav(path, rate, samples);
+    }
+
     // ---- the conductor must mix the damper fall past the score end ----
 
     [Test]

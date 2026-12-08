@@ -29,6 +29,11 @@ namespace Mondocanto
         /// </summary>
         public long BowEndSample;
         /// <summary>
+        /// Mid-note bow changes (the opt-in BowCarry gesture): sample positions where the bow runs
+        /// out inside this note and changes with a dip and re-grip. Null when the bow carries it whole.
+        /// </summary>
+        public long[]? BowChanges;
+        /// <summary>
         /// The end the note's envelope was shaped for when a bar-line join first changed its end;
         /// at or before <see cref="StartSample"/> when no join has.
         /// </summary>
@@ -896,20 +901,30 @@ namespace Mondocanto
             {
                 int response = HouseStyle.IntensityResponse(reading.Level);
                 long amount = (long)((System.Numerics.BigInteger)_plan.Expression * response / 100);
+                ScoreNote[] scoreNotes = score.Notes ?? Array.Empty<ScoreNote>();
+                bool bowCarry = (_plan.Gestures & HouseGestures.BowCarry) != 0;
+                BowPlan? bowPlan = null;
                 // Even an amount rounded to zero by a high intensity leaves the join's clamped bows
                 // piled on the bar line, so the re-spacing still runs to keep their order and gaps.
-                if ((_plan.Gestures & HouseGestures.Bowing) != 0)
+                if ((_plan.Gestures & (HouseGestures.Bowing | HouseGestures.BowCarry)) != 0)
                 {
+                    bowPlan = BowPlanner.Plan(score);
                     _bowSeed ??= new BowPerformer.Seed();
-                    bowFits = BowPerformer.Rejoin(kept, before, made, shift, score.Notes ?? Array.Empty<ScoreNote>(), BowPlanner.Plan(score), _plan.SampleRate, amount, barAt, _bowSeed);
+                    bowFits = BowPerformer.Rejoin(kept, before, made, shift, scoreNotes, bowPlan, _plan.SampleRate, amount, barAt, _bowSeed, bowCarry);
                 }
                 // Even an amount rounded to zero records the breath history, so a later return to a
                 // phrase the voice sounded is still no new entrance.
                 if (bowFits && (_plan.Gestures & HouseGestures.Breath) != 0)
                 {
                     _breathStarted ??= new Dictionary<int, HashSet<int>>();
-                    bowFits = Performer.BreatheJoined(kept, score.Phrases ?? Array.Empty<PhraseMark>(), _plan, response, barAt, before, _breathStarted);
+                    bowFits = Performer.BreatheJoined(kept, score.Phrases ?? Array.Empty<PhraseMark>(), score.Voices ?? Array.Empty<Voice>(), _plan, response, barAt, before, _breathStarted);
+                    // The entrance may have moved lower-priority struck attacks: settle piano damping
+                    // again at the attacks the breath actually left, by the join's own rules.
+                    if (bowFits) ResettleDamping(kept, before, made, shift, barAt, barTick, _plan.SampleRate);
                 }
+                // The breath cut tails and moved bows: reconcile the carry dips on the final schedule.
+                if (bowFits && bowCarry && bowPlan != null)
+                    BowPerformer.PlaceDipsJoined(kept, scoreNotes, bowPlan, _plan.SampleRate, barAt, _bowSeed);
             }
             if (!bowFits)
             {
@@ -1047,6 +1062,7 @@ namespace Mondocanto
                     atBar.DecayEndSample = AddRing(replay.DecayEndSample, moveBy);
                     atBar.UndampedEndSample = AddRing(replay.UndampedEndSample, moveBy);
                     atBar.BowEndSample = AddRing(replay.BowEndSample, moveBy);
+                    atBar.BowChanges = ShiftChanges(atBar.BowChanges, moveBy);
                     kept.Add(atBar);
                     continue;
                 }
@@ -1165,6 +1181,61 @@ namespace Mondocanto
             List<long>? list;
             if (!attacks.TryGetValue(note.Pitch, out list)) { list = new List<long>(); attacks[note.Pitch] = list; }
             list.Add(note.StartSample);
+        }
+
+        /// <summary>
+        /// Piano damping settled again after the breath re-timed an onset, by the join's own rules:
+        /// a key sounds to its undamped end or to the next attack of the same key, whichever is
+        /// first. A pending note takes the settled end exactly; a held note only extends — a restrike
+        /// the entrance moved later damps later, and the key rings on to it (its click-free splice
+        /// floor already holds, and an extension rises back from the release the join left). With no
+        /// attack moved this is the join's own settlement, unchanged.
+        /// </summary>
+        internal static void ResettleDamping(List<ScheduledNote> kept, ScheduledNote[] before, Realization made, long shift, long barAt, long barTick, int sampleRate)
+        {
+            var pianoAttacks = new Dictionary<int, List<long>>();
+            for (int i = 0; i < before.Length; i++)
+                if (before[i].Timbre == Timbre.Piano && before[i].StartSample < barAt) AddAttack(pianoAttacks, before[i]);
+            for (int i = 0; i < kept.Count; i++)
+                if (kept[i].Timbre == Timbre.Piano && kept[i].StartSample >= barAt) AddAttack(pianoAttacks, kept[i]);
+            // A soundless key from the bar on still damps, as it does in the join.
+            for (int i = 0; i < made.Notes.Length; i++)
+            {
+                RealizedNote note = made.Notes[i];
+                if (note.Timbre != Timbre.Piano || note.Tick < barTick) continue;
+                long start = note.StartSample + shift;
+                if (start >= barAt && note.EndSample + shift <= start)
+                    AddAttack(pianoAttacks, FromRealization(note, shift));
+            }
+            for (int i = 0; i < kept.Count; i++)
+            {
+                if (kept[i].Timbre != Timbre.Piano) continue;
+                ScheduledNote note = kept[i];
+                long undamped = note.UndampedEndSample > note.StartSample ? note.UndampedEndSample : note.EndSample;
+                long next = NextAttack(pianoAttacks, note.Pitch, note.StartSample, long.MaxValue);
+                long target = next < undamped ? next : undamped;
+                if (note.StartSample >= barAt)
+                {
+                    note.EndSample = target;
+                }
+                else if (target > note.EndSample)
+                {
+                    // A restrike the entrance moved later damps later: the held key rings on to it.
+                    // If the join never spliced this note (its end was unchanged there), splice it
+                    // now so the extension continues the release the already-mixed pre-bar samples
+                    // had, instead of recomputing the envelope over the longer end and stepping back
+                    // toward full. An already-joined note continues from its splice as it is.
+                    if (!Synth.IsJoined(note))
+                    {
+                        double level = Synth.ReleaseAt(note, sampleRate, barAt);
+                        note.ShapeEndSample = note.EndSample;
+                        note.JoinSample = barAt;
+                        note.JoinLevel = level;
+                    }
+                    note.EndSample = target;
+                }
+                kept[i] = note;
+            }
         }
 
         private int BarIndexAt(long cursor)
@@ -1408,7 +1479,17 @@ namespace Mondocanto
                 BreathPerMille = note.BreathPerMille,
                 UndampedEndSample = AddRing(note.UndampedEndSample, shift),
                 BowEndSample = AddRing(note.BowEndSample, shift),
+                BowChanges = ShiftChanges(note.BowChanges, shift),
             };
+        }
+
+        /// <summary>Mid-note bow changes moved with their note; a ring past 64-bit time saturates.</summary>
+        private static long[]? ShiftChanges(long[]? changes, long shift)
+        {
+            if (changes == null || shift == 0) return changes;
+            var moved = new long[changes.Length];
+            for (int i = 0; i < changes.Length; i++) moved[i] = AddRing(changes[i], shift);
+            return moved;
         }
     }
 }

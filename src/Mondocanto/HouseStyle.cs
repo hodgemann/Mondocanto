@@ -135,6 +135,27 @@ namespace Mondocanto
         public const int BowChangeMs = 120;
 
         /// <summary>
+        /// The longest one bow sounds before it must change, in milliseconds of real sounding time.
+        /// A house guideline, not a law of the body: tempo, dynamic and the player's bowing change
+        /// it. With the opt-in BowCarry gesture a bow that runs out changes mid-note as a dip and
+        /// re-grip, or at the note boundary with the reversal wait when it runs out before an
+        /// attack. This is physical time; it does not scale with expression.
+        /// </summary>
+        public const int BowCarryMs = 8000;
+
+        /// <summary>
+        /// How fast the tone falls at a mid-note bow change, in milliseconds: the bow releases
+        /// pressure to <see cref="BowChangeDipLevelPerMille"/>, then re-grips.
+        /// </summary>
+        public const int BowChangeDipFallMs = 12;
+
+        /// <summary>How long the re-grip takes to recover to full tone after a mid-note bow change, in milliseconds.</summary>
+        public const int BowChangeDipRiseMs = 60;
+
+        /// <summary>The level a mid-note bow change dips to, in parts per thousand of full tone.</summary>
+        public const int BowChangeDipLevelPerMille = 450;
+
+        /// <summary>
         /// The longest a horn line sounds on one breath, in milliseconds of page time. A house
         /// guideline, not a law of the body: register, dynamic and player change it. A longer line
         /// without a rest of <see cref="HornCatchBreathMs"/> is reported.

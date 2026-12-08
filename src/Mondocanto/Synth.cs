@@ -70,6 +70,12 @@ namespace Mondocanto
         public static void Add(Timbre timbre, int pitch, int velocity, long start, long end, int sampleRate,
             long cursor, int frames, float[]? dst, int offset, long decayEnd, long breathPerMille, Sound sound)
         {
+            AddCore(timbre, pitch, velocity, start, end, sampleRate, cursor, frames, dst, offset, decayEnd, breathPerMille, sound, null);
+        }
+
+        private static void AddCore(Timbre timbre, int pitch, int velocity, long start, long end, int sampleRate,
+            long cursor, int frames, float[]? dst, int offset, long decayEnd, long breathPerMille, Sound sound, long[]? bowChanges)
+        {
             if (velocity <= 0 || sampleRate <= 0 || dst == null || frames <= 0) return;
             if (offset < 0 || frames > dst.Length - offset)
                 throw new ArgumentOutOfRangeException(nameof(offset), "Output slice is outside the destination buffer.");
@@ -84,6 +90,7 @@ namespace Mondocanto
                     EndSample = end,
                     DecayEndSample = decayEnd,
                     BreathPerMille = breathPerMille,
+                    BowChanges = bowChanges,
                 };
                 AddSampled(note, sampleRate, cursor, frames, dst, offset);
                 return;
@@ -100,6 +107,7 @@ namespace Mondocanto
             if (decay < dur) decay = dur;
             double gain = velocity / 127.0 * HouseStyle.VoiceGain;
             double freq = Frequency(pitch);
+            bool dip = timbre == Timbre.Strings && bowChanges != null;
             // The note's age uses the same arithmetic as its duration, with or without breath.
             for (long sample = overlapStart; sample < overlapEnd; sample++)
             {
@@ -107,8 +115,41 @@ namespace Mondocanto
                 double wave = sound == Sound.Rich
                     ? RichWave(timbre, freq, t, dur, decay, breathPerMille, velocity, pitch, start, sample - start, sampleRate)
                     : Wave(timbre, freq, t, dur, decay, breathPerMille);
+                if (dip) wave *= BowDipAt(bowChanges, sample, sampleRate);
                 dst[offset + (int)(sample - from)] += (float)(gain * wave);
             }
+        }
+
+        /// <summary>
+        /// The level multiplier of a mid-note bow change at <paramref name="sample"/>: the bow
+        /// releases pressure to the dip level, then re-grips and recovers to full. 1 away from any
+        /// change. A pure function of the change positions and the absolute sample, so a render is
+        /// deterministic and independent of the host's chunk size.
+        /// </summary>
+        internal static double BowDipAt(long[]? changes, long sample, int sampleRate)
+        {
+            if (changes == null) return 1.0;
+            double fall = HouseStyle.BowChangeDipFallMs / 1000.0 * sampleRate;
+            double rise = HouseStyle.BowChangeDipRiseMs / 1000.0 * sampleRate;
+            double floor = HouseStyle.BowChangeDipLevelPerMille / 1000.0;
+            double level = 1.0;
+            for (int i = 0; i < changes.Length; i++)
+            {
+                double age = sample - changes[i];
+                if (age < 0 || age >= fall + rise) continue;
+                double v;
+                if (age < fall)
+                {
+                    v = 1.0 - (1.0 - floor) * age / fall;
+                }
+                else
+                {
+                    double x = (age - fall) / rise;
+                    v = floor + (1.0 - floor) * (1.0 - (1.0 - x) * (1.0 - x));
+                }
+                if (v < level) level = v;
+            }
+            return level;
         }
 
         /// <summary>
@@ -138,8 +179,8 @@ namespace Mondocanto
             }
             if (!IsJoined(note))
             {
-                Add(note.Timbre, note.Pitch, note.Velocity, note.StartSample, note.EndSample, sampleRate,
-                    cursor, frames, dst, offset, note.DecayEndSample, note.BreathPerMille, sound);
+                AddCore(note.Timbre, note.Pitch, note.Velocity, note.StartSample, note.EndSample, sampleRate,
+                    cursor, frames, dst, offset, note.DecayEndSample, note.BreathPerMille, sound, note.BowChanges);
                 return;
             }
             if (note.Velocity <= 0 || sampleRate <= 0 || dst == null || frames <= 0) return;
@@ -158,6 +199,7 @@ namespace Mondocanto
             if (decay < dur) decay = dur;
             double gain = note.Velocity / 127.0 * HouseStyle.VoiceGain;
             double freq = Frequency(note.Pitch);
+            bool dip = note.Timbre == Timbre.Strings && note.BowChanges != null;
             for (long sample = overlapStart; sample < overlapEnd; sample++)
             {
                 double t = ((double)sample - (double)start) / sampleRate;
@@ -165,6 +207,7 @@ namespace Mondocanto
                 double wave = sound == Sound.Rich
                     ? RichShaped(note.Timbre, freq, t, dur, decay, note.BreathPerMille, release, note.Velocity, note.Pitch, note.StartSample, sample - start, sampleRate)
                     : Shaped(note.Timbre, freq, t, dur, decay, note.BreathPerMille, release);
+                if (dip) wave *= BowDipAt(note.BowChanges, sample, sampleRate);
                 dst[offset + (int)(sample - from)] += (float)(gain * wave);
             }
         }
@@ -205,6 +248,7 @@ namespace Mondocanto
             double damperStart = note.Timbre == Timbre.Piano
                 ? (joined ? ((double)end - fade * sampleRate - start) / sampleRate : dur - fade)
                 : -1;
+            bool dip = note.Timbre == Timbre.Strings && note.BowChanges != null;
             for (long sample = overlapStart; sample < overlapEnd; sample++)
             {
                 double t = ((double)sample - (double)start) / sampleRate;
@@ -213,6 +257,7 @@ namespace Mondocanto
                     : ReleaseEnvelope(t, dur, MaxFade(note.Timbre));
                 double wave = SampledVoice.Wave(note.Timbre, note.Articulation, note.Pitch, note.Velocity,
                     start, t, dur, decay, release, sampleRate, damperStart);
+                if (dip) wave *= BowDipAt(note.BowChanges, sample, sampleRate);
                 dst[offset + (int)(sample - from)] += (float)(gain * wave);
             }
         }

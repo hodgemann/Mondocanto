@@ -3855,7 +3855,8 @@ public class JoinInteractionTests
             new ScheduledNote { Index = 2, Voice = 0, Pitch = 62, Timbre = Timbre.Strings, Tick = 20, StartSample = barAt + 7000, EndSample = long.MaxValue - 100, DecayEndSample = long.MaxValue - 100, UndampedEndSample = long.MaxValue - 100 },
         };
         var plan = new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.Breath };
-        Assert.That(Performer.BreatheJoined(kept, phrases, plan, 1000, barAt, before), Is.False);
+        var voices = new[] { new Voice { Id = "strings", Timbre = Timbre.Strings } };
+        Assert.That(Performer.BreatheJoined(kept, phrases, voices, plan, 1000, barAt, before), Is.False);
     }
 
     [Test]
@@ -3980,7 +3981,8 @@ public class JoinInteractionTests
         var before = new[] { heldBefore, soundedAfter };
         var kept = new List<ScheduledNote> { heldBefore, entrance, soundedAfter };
         var plan = new PerformancePlan(1, 0, 100, 1000) { Gestures = HouseGestures.Breath };
-        Assert.That(Performer.BreatheJoined(kept, phrases, plan, 1000, barAt, before), Is.True);
+        var voices = new[] { new Voice { Id = "strings", Timbre = Timbre.Strings } };
+        Assert.That(Performer.BreatheJoined(kept, phrases, voices, plan, 1000, barAt, before), Is.True);
         Assert.That(kept[2].StartSample, Is.EqualTo(7500), "the sounded note keeps its attack");
         Assert.That(kept[1].StartSample, Is.GreaterThan(8000), "the pending entrance waits out the held release");
     }

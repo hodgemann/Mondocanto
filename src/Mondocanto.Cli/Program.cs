@@ -36,7 +36,7 @@ internal static class Program
 
     internal static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        const string usage = "mondocanto render --out file.wav [--score file.mid] [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride|strings] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|bowing|all|none] [--sound house|rich|sampled] [--tempo PM] [--register N] [--articulation PM] [--brightness PM] [--change BAR:LEVEL ...] [--cue BAR:key=val,... ...]";
+        const string usage = "mondocanto render --out file.wav [--score file.mid] [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride|strings] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|bowing|bowcarry|all|none] [--sound house|rich|sampled] [--tempo PM] [--register N] [--articulation PM] [--brightness PM] [--change BAR:LEVEL ...] [--cue BAR:key=val,... ...]";
         if (args.Length == 0)
         {
             stderr.WriteLine(usage);
@@ -371,6 +371,7 @@ internal static class Program
                 case "breath": result |= HouseGestures.Breath; break;
                 case "hands": result |= HouseGestures.Hands; break;
                 case "bowing": result |= HouseGestures.Bowing; break;
+                case "bowcarry": result |= HouseGestures.BowCarry; break;
                 default: throw new ArgumentException("unknown gesture '" + part + "' in --isolate");
             }
         }

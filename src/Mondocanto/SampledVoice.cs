@@ -247,9 +247,10 @@ namespace Mondocanto
         /// <summary>
         /// One source frame, mapped through the sustain loop when the take loops. The loop body is
         /// [LoopStart, LoopEnd - Xfade); its first Xfade frames crossfade in the tail that precedes
-        /// the wrap, so the seam is continuous. The crossfade is equal-power: the head and tail are
-        /// different moments of the take (uncorrelated), so linear weights would dip the level 3 dB
-        /// at every wrap.
+        /// the wrap, so the seam is continuous. The crossfade weights blend equal-power (level-exact
+        /// for uncorrelated head/tail, which would dip 3 dB under linear weights) toward linear
+        /// (level-exact for the correlated material the loop-point search chose) by the take's
+        /// measured head/tail correlation, so the wrap neither dips nor bumps.
         /// </summary>
         private static double Frame(SampleTake take, long i)
         {
@@ -260,13 +261,17 @@ namespace Mondocanto
                 long period = le - ls - xf;
                 if (period > 0)
                 {
+                    double rho = take.LoopCorrelation;
                     if (i < le)
                     {
                         // First pass: play straight (no click on entry), then crossfade the tail into
                         // the head so the wrap continues seamlessly from ls+xf.
                         if (i < le - xf) return data[i];
                         double t = (double)(i - (le - xf)) / xf;
-                        return data[i] * Math.Sqrt(1.0 - t) + data[ls + (i - (le - xf))] * Math.Sqrt(t);
+                        double eqH = Math.Sqrt(t), eqT = Math.Sqrt(1.0 - t);
+                        double wH = eqH + rho * (t - eqH);
+                        double wT = eqT + rho * ((1.0 - t) - eqT);
+                        return data[i] * wT + data[ls + (i - (le - xf))] * wH;
                     }
                     // Later passes cycle for ANY index — the note may ring far longer than the sample.
                     long q = (i - ls) % period;
@@ -274,7 +279,10 @@ namespace Mondocanto
                     if (q < xf)
                     {
                         double t = (double)q / xf;
-                        v = v * Math.Sqrt(t) + data[le - xf + q] * Math.Sqrt(1.0 - t);
+                        double eqH = Math.Sqrt(t), eqT = Math.Sqrt(1.0 - t);
+                        double wH = eqH + rho * (t - eqH);
+                        double wT = eqT + rho * ((1.0 - t) - eqT);
+                        v = v * wH + data[le - xf + q] * wT;
                     }
                     return v;
                 }
