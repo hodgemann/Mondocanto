@@ -31,11 +31,14 @@ the orchestral samples). No audio library is linked.
 
 - **Library:** Versilian Studios Chamber Orchestra 2 Community Edition, by Versilian Studios LLC.
 - **Used:** `Strings/Cello Section/susvib`, `Strings/Viola Section/susvib`,
-  `Strings/Violin Section/susVib`, `Strings/Solo Violin/Arco Vib` (sustained, vibrato — looped with a
-  crossfade for long notes); `Brass/F Horn/sus` (sustained, looped) and `Brass/F Horn/stac`
-  (staccato, used for staccato horn notes). Each take's recorded release is detected: the sustain
-  loop ends before it (so a long bow never dips into the fade), and a note's release follows the
-  recorded release's own amplitude contour instead of a linear ramp.
+  `Strings/Violin Section/susVib`, `Strings/Solo Violin/Arco Vib` (sustained, vibrato — looped with an
+  equal-power crossfade for long notes); `Brass/F Horn/sus` (sustained, looped) and `Brass/F Horn/stac`
+  (staccato, used for staccato horn notes). The susvib recordings carry one player's deep ~5 Hz
+  amplitude vibrato; the engine levels the sustain to a steady section tone (a real section's vibrato
+  desynchronizes across desks), keeping the bow catch and the pitch vibrato. Each take's recorded
+  release is detected: the sustain loop ends before it (so a long bow never dips into the fade), and a
+  note's release follows the recorded bow lift's own amplitude contour — the vibrato smoothed out and
+  made monotonic, since a lift only falls — instead of a linear ramp.
 - **Format:** 44.1 kHz, 16/24-bit stereo WAV.
 - **Licence:** **CC0 1.0 Universal** (public domain dedication). No credit required, but appreciated:
   <https://github.com/sgossner/VSCO-2-CE>.

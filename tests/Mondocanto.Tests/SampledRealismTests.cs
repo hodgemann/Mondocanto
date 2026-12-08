@@ -119,6 +119,46 @@ public class SampledRealismTests
     }
 
     [Test]
+    public void Piano_Quiet_Damper_Thump_Is_Still_Detected()
+    {
+        // The real Piano in 162 pedal-off thumps sit only ~2-3.5x above the settled noise floor.
+        // A quiet thump (2.2x here) is a genuine recorded damper fall and must still sound — a
+        // threshold that rejects it drops the fall from nearly half the real takes.
+        string pdir = Dir("piano162");
+        Sine(Path.Combine(pdir, "on.wav"), 440, 1.0, 0.8);
+        QuietDamperTake(Path.Combine(pdir, "off.wav"));
+        File.WriteAllText(Path.Combine(pdir, "p.sfz"),
+            "<region>\nsample=on.wav\nlokey=60\nhikey=60\npitch_keycenter=60\nlovel=1\nhivel=127\nlocc64=64\n" +
+            "<region>\nsample=off.wav\nlokey=60\nhikey=60\npitch_keycenter=60\nlovel=1\nhivel=127\nhicc64=63\n");
+        SampledVoice.SetLibrary(SampleLibrary.Load(_root));
+        var dst = new float[26460];
+        Synth.Add(Timbre.Piano, 60, 100, 0, 8820, 44100, 0, 26460, dst, 0, -1, 0, Sound.Sampled);
+        Assert.That(Energy(dst, 9500, 20000), Is.GreaterThan(1e-6f),
+            "a quiet but genuine damper thump must still sound past the release");
+    }
+
+    [Test]
+    public void Piano_Short_Decayed_Take_Does_Not_Replay_Its_Attack()
+    {
+        // A high-note pedal-off take decays to silence in a fraction of a second with no damper
+        // thump. There is no recorded damper fall to play, so the release must not replay the
+        // take's attack (the old "loudest in the last 1.2 s" picked the attack on short takes).
+        string pdir = Dir("piano162");
+        Sine(Path.Combine(pdir, "on.wav"), 440, 1.0, 0.8);
+        ShortDecay(Path.Combine(pdir, "off.wav"));
+        File.WriteAllText(Path.Combine(pdir, "p.sfz"),
+            "<region>\nsample=on.wav\nlokey=60\nhikey=60\npitch_keycenter=60\nlovel=1\nhivel=127\nlocc64=64\n" +
+            "<region>\nsample=off.wav\nlokey=60\nhikey=60\npitch_keycenter=60\nlovel=1\nhivel=127\nhicc64=63\n");
+        SampledVoice.SetLibrary(SampleLibrary.Load(_root));
+        var dst = new float[44100];
+        Synth.Add(Timbre.Piano, 60, 100, 0, 8820, 44100, 0, 44100, dst, 0, -1, 0, Sound.Sampled);
+        // Past the 0.2 s note and its 15 ms fade there must be no second attack.
+        float peak = 0;
+        for (int i = 10000; i < 44100; i++) peak = Math.Max(peak, Math.Abs(dst[i]));
+        Assert.That(peak, Is.LessThan(0.02f), "a take with no damper thump must not replay its attack at the release");
+    }
+
+    [Test]
     public void Piano_Without_Damper_Takes_Stops_At_The_Release()
     {
         // The upright fallback has no pedal-off takes: the house fade still ends the note cleanly.
@@ -161,6 +201,107 @@ public class SampledRealismTests
         Assert.That(Energy(note, 17640, 18081), Is.GreaterThan(1e-6f), "the release still sounds at its start");
         Assert.That(Energy(note, 21168, 21609), Is.LessThan(1e-5f), "a front-loaded contour is near-silent at 80% progress");
         Assert.That(Energy(note, 21900, 22050), Is.LessThan(1e-7f), "the release reaches silence at the end");
+    }
+
+    // ---- steady section sustain (no tremolo) ----
+
+    [Test]
+    public void Strings_Sustain_Is_Steady_Not_A_Tremolo()
+    {
+        // The VSCO susvib recordings carry a deep ~5 Hz amplitude vibrato: one player's pulse,
+        // not a section's. A real section's vibrato desynchronizes across desks, so the sampled
+        // section must sound steady. A 4 s take at 70 % AM depth renders a 3 s note whose sustain
+        // envelope must not pulse with the take.
+        string cel = Dir("vsco2ce", "Strings", "Cello Section", "susvib");
+        TremoloSustain(Path.Combine(cel, "susvib_A2_v1_1.wav"), 220, sustainSecs: 4.0, releaseSecs: 1.0);
+        SampledVoice.SetLibrary(SampleLibrary.Load(_root));
+        float[] note = Render(Timbre.Strings, 57, 100, 44100, 132300);
+        double min = double.MaxValue, max = 0;
+        for (int k = 5; k < 25; k++)   // 0.5 s .. 2.5 s: past the bow catch, before the release
+        {
+            double e = Energy(note, k * 4410, (k + 1) * 4410);
+            min = Math.Min(min, e); max = Math.Max(max, e);
+        }
+        Assert.That(min / max, Is.GreaterThan(0.7),
+            "the sampled section's sustain must be steady, not the take's 5 Hz tremolo");
+    }
+
+    [Test]
+    public void Strings_Flattening_Keeps_The_Bow_Catch_And_Is_Chunk_Independent()
+    {
+        string cel = Dir("vsco2ce", "Strings", "Cello Section", "susvib");
+        TremoloSustain(Path.Combine(cel, "susvib_A2_v1_1.wav"), 220, sustainSecs: 4.0, releaseSecs: 1.0);
+        SampledVoice.SetLibrary(SampleLibrary.Load(_root));
+        float[] a = Render(Timbre.Strings, 57, 100, 44100, 132300);
+        // The bow catch still rises out of silence: the flattening must not boost the attack onset.
+        Assert.That(Energy(a, 0, 441), Is.LessThan(Energy(a, 2205, 4410) * 0.1),
+            "the note must still start with the recorded bow catch, not a flattened level");
+        var chunked = new float[132300];
+        for (int at = 0; at < 132300; at += 97)
+        {
+            int n = Math.Min(97, 132300 - at);
+            Synth.Add(Timbre.Strings, 57, 100, 0, 132300, 44100, at, n, chunked, at, -1, 0, Sound.Sampled);
+        }
+        Assert.That(chunked, Is.EqualTo(a));
+    }
+
+    // ---- the release contour is the bow lift, not the vibrato ----
+
+    [Test]
+    public void Strings_Release_Contour_Is_Monotonic_Not_The_Take_Vibrato()
+    {
+        // The recorded release still carries the take's 5 Hz pulse. The contour that shapes the
+        // house fade must be the bow lift alone — a lift only falls, so any upward bump in the
+        // contour is vibrato and would flutter the fade.
+        string cel = Dir("vsco2ce", "Strings", "Cello Section", "susvib");
+        TremoloRelease(Path.Combine(cel, "susvib_A2_v1_1.wav"), 220, sustainSecs: 2.0, releaseSecs: 1.0);
+        var lib = SampleLibrary.Load(_root);
+        Assert.That(lib, Is.Not.Null);
+        SampledVoice.SetLibrary(lib);
+        lib!.EnsureDecoded(lib.Strings[0].Takes[0]);
+        float[]? c = lib.Strings[0].Takes[0].ReleaseContour;
+        Assert.That(c, Is.Not.Null, "a clear recorded release must be detected");
+        for (int i = 1; i < c!.Length; i++)
+            Assert.That(c[i], Is.LessThanOrEqualTo(c[i - 1] + 1e-6),
+                $"the release contour must only fall (point {i}: {c[i - 1]:F3} -> {c[i]:F3})");
+    }
+
+    [Test]
+    public void Strings_Release_Contour_Follows_The_Bow_Lift_Not_A_Trough()
+    {
+        // A running-min contour locks onto the first vibrato trough after the onset and plateaus
+        // there, dipping the fade early. The contour must follow the bow lift's upper envelope
+        // (the peaks), so a gradual lift stays substantial through its first quarter.
+        string cel = Dir("vsco2ce", "Strings", "Cello Section", "susvib");
+        VibratoLinearRelease(Path.Combine(cel, "susvib_A2_v1_1.wav"), 220, sustainSecs: 2.0, releaseSecs: 1.5);
+        var lib = SampleLibrary.Load(_root);
+        Assert.That(lib, Is.Not.Null);
+        SampledVoice.SetLibrary(lib);
+        lib!.EnsureDecoded(lib.Strings[0].Takes[0]);
+        float[]? c = lib.Strings[0].Takes[0].ReleaseContour;
+        Assert.That(c, Is.Not.Null);
+        Assert.That(c![16], Is.GreaterThan(0.5f),
+            "a gradual bow lift must not collapse to a vibrato trough in its first quarter");
+    }
+
+    // ---- the loop seam must not dip ----
+
+    [Test]
+    public void Strings_Loop_Seam_Keeps_The_Sustain_Level()
+    {
+        // The loop head and tail are different moments of the take — uncorrelated material.
+        // Crossfading them must keep the sustain level (equal-power), not dip 3 dB (linear).
+        string cel = Dir("vsco2ce", "Strings", "Cello Section", "susvib");
+        VibratoSustain(Path.Combine(cel, "susvib_A2_v1_1.wav"), 220, sustainSecs: 2.5, releaseSecs: 0.5);
+        SampledVoice.SetLibrary(SampleLibrary.Load(_root));
+        // Geometry: attack 0.75 s, loop end ~2.5 s, xfade 0.3 s. The first-pass crossfade centre
+        // is ~2.35 s; the wrapped head crossfade centre ~3.8 s. A 4.5 s note reaches both.
+        float[] note = Render(Timbre.Strings, 57, 100, 44100, 198450);
+        double sustain = Energy(note, 44100, 88200);
+        double seam1 = Energy(note, 101430, 105840);   // 2.30..2.40 s
+        double seam2 = Energy(note, 165375, 169785);   // 3.75..3.85 s
+        Assert.That(seam1 / sustain, Is.GreaterThan(0.85), "the first-pass seam must not dip");
+        Assert.That(seam2 / sustain, Is.GreaterThan(0.85), "the wrapped seam must not dip");
     }
 
     // ---- the conductor must mix the damper fall past the score end ----
@@ -276,6 +417,113 @@ public class SampledRealismTests
             double p = (double)i / rn;
             double env = Math.Pow(1.0 - p, 3.0);   // fast initial drop, long quiet tail
             samples.Add(0.6 * env * Math.Sin(2.0 * Math.PI * freq * (sustainSecs * rate + i) / rate));
+        }
+        Wav(path, rate, samples);
+    }
+
+    // A section take with a deep amplitude vibrato: a 50 ms bow catch, steady tone under a
+    // 5 Hz ±70 % pulse, then a cubic recorded release.
+    private static void TremoloSustain(string path, double freq, double sustainSecs, double releaseSecs, int rate = 44100)
+    {
+        var samples = new List<double>();
+        int sn = (int)(sustainSecs * rate);
+        for (int i = 0; i < sn; i++)
+        {
+            double t = (double)i / rate;
+            double catchUp = Math.Min(1.0, t / 0.05);
+            double am = 1.0 + 0.7 * Math.Sin(2.0 * Math.PI * 5.0 * t);
+            samples.Add(0.6 * catchUp * am * Math.Sin(2.0 * Math.PI * freq * i / rate));
+        }
+        int rn = (int)(releaseSecs * rate);
+        for (int i = 0; i < rn; i++)
+        {
+            double p = (double)i / rn;
+            double env = Math.Pow(1.0 - p, 3.0);
+            samples.Add(0.6 * env * Math.Sin(2.0 * Math.PI * freq * (sn + i) / rate));
+        }
+        Wav(path, rate, samples);
+    }
+
+    // A take whose 5 Hz pulse continues into a gradual (linear) recorded release.
+    private static void VibratoLinearRelease(string path, double freq, double sustainSecs, double releaseSecs, int rate = 44100)
+    {
+        var samples = new List<double>();
+        int sn = (int)(sustainSecs * rate);
+        int rn = (int)(releaseSecs * rate);
+        for (int i = 0; i < sn + rn; i++)
+        {
+            double t = (double)i / rate;
+            double am = 1.0 + 0.7 * Math.Sin(2.0 * Math.PI * 5.0 * t);
+            double env = i < sn ? 0.6 * Math.Min(1.0, t / 0.05) * am : 0.6 * am * (1.0 - (double)(i - sn) / rn);
+            samples.Add(env * Math.Sin(2.0 * Math.PI * freq * i / rate));
+        }
+        Wav(path, rate, samples);
+    }
+
+    // A pedal-off take with a quiet damper thump only ~2.2x the settled ring floor (as the real
+    // Piano in 162 thumps sit ~2-3.5x above the noise floor).
+    private static void QuietDamperTake(string path, int rate = 44100)
+    {
+        var samples = new List<double>();
+        for (int i = 0; i < (int)(0.6 * rate); i++) samples.Add(0.05 * Math.Sin(2.0 * Math.PI * 440 * i / rate));
+        for (int i = 0; i < (int)(0.15 * rate); i++)
+        {
+            double env = 1.0 - (double)i / (0.15 * rate);
+            samples.Add(0.11 * env * Math.Sin(2.0 * Math.PI * 120 * i / rate));
+        }
+        for (int i = 0; i < (int)(0.05 * rate); i++) samples.Add(0.0);
+        Wav(path, rate, samples);
+    }
+
+    // A high-note pedal-off take: a brief attack, a fast decay to silence, no damper thump.
+    private static void ShortDecay(string path, int rate = 44100)
+    {
+        var samples = new List<double>();
+        for (int i = 0; i < rate; i++)
+        {
+            double t = (double)i / rate;
+            double env = Math.Exp(-t * 12.0) * Math.Min(1.0, t / 0.005);
+            samples.Add(0.5 * env * Math.Sin(2.0 * Math.PI * 440 * i / rate));
+        }
+        Wav(path, rate, samples);
+    }
+
+    // A take whose 5 Hz amplitude pulse continues into the recorded release.
+    private static void TremoloRelease(string path, double freq, double sustainSecs, double releaseSecs, int rate = 44100)
+    {
+        var samples = new List<double>();
+        int sn = (int)(sustainSecs * rate);
+        for (int i = 0; i < sn; i++)
+        {
+            double t = (double)i / rate;
+            double am = 1.0 + 0.7 * Math.Sin(2.0 * Math.PI * 5.0 * t);
+            samples.Add(0.6 * Math.Min(1.0, t / 0.05) * am * Math.Sin(2.0 * Math.PI * freq * i / rate));
+        }
+        int rn = (int)(releaseSecs * rate);
+        for (int i = 0; i < rn; i++)
+        {
+            double t = (double)(sn + i) / rate;
+            double p = (double)i / rn;
+            double env = Math.Pow(1.0 - p, 3.0) * (1.0 + 0.7 * Math.Sin(2.0 * Math.PI * 5.0 * t));
+            samples.Add(0.6 * env * Math.Sin(2.0 * Math.PI * freq * (sn + i) / rate));
+        }
+        Wav(path, rate, samples);
+    }
+
+    // A steady-level take with pitch vibrato only: the loop head and tail decorrelate over the
+    // crossfade, as a real take's do.
+    private static void VibratoSustain(string path, double freq, double sustainSecs, double releaseSecs, int rate = 44100)
+    {
+        var samples = new List<double>();
+        int sn = (int)(sustainSecs * rate);
+        double phase = 0;
+        for (int i = 0; i < sn + (int)(releaseSecs * rate); i++)
+        {
+            double t = (double)i / rate;
+            double f = freq * (1.0 + 0.006 * Math.Sin(2.0 * Math.PI * 5.0 * t));
+            phase += 2.0 * Math.PI * f / rate;
+            double env = i < sn ? 0.6 * Math.Min(1.0, t / 0.05) : 0.6 * Math.Pow(1.0 - (double)(i - sn) / (releaseSecs * rate), 3.0);
+            samples.Add(env * Math.Sin(phase));
         }
         Wav(path, rate, samples);
     }

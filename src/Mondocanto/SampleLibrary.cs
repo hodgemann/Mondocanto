@@ -14,6 +14,9 @@ namespace Mondocanto
         public string Path = "";
         public float Trim = 1f;
         public bool Loop;
+        /// <summary>Level the sustain to a steady tone — set for section takes, whose recordings
+        /// carry one player's amplitude vibrato; a soloist's or horn's own swell is left as recorded.</summary>
+        public bool Flatten;
         public long LoopStart, LoopEnd, Xfade;   // source frames
         public float[]? Data;                      // decoded mono, cached
         public int Rate;
@@ -158,6 +161,7 @@ namespace Mondocanto
                     take.Xfade = Math.Min((long)(take.Rate * 0.3), body / 4);
                     if (take.LoopEnd <= take.LoopStart || take.Xfade <= 0) take.Loop = false;
                 }
+                if (take.Loop && take.Flatten && take.Frames > 0) FlattenSustain(take, mono);
                 // Publish the data last: a reader that sees Data non-null (the fast path above) is
                 // guaranteed to see Rate, Frames, ReleaseOnset, the contour and the loop points too.
                 System.Threading.Volatile.Write(ref take.Data, mono);
@@ -203,45 +207,109 @@ namespace Mondocanto
             long onset = (long)(k + 1) * Math.Max(1, take.Rate / 100);
             if (onset >= take.Frames - take.Rate / 7) return;   // no clear release: keep the fixed tail
             take.ReleaseOnset = onset;
-            // Contour: the release envelope resampled to ContourPoints, normalized to start at 1.
-            int win = Math.Max(1, take.Rate / 100);
-            int first = (int)(onset / win);
-            int n = env.Length - first;
-            if (n < 2) return;
-            double start = env[first];
+            // Contour: the bow lift alone. The 10 ms envelope still carries the take's vibrato
+            // pulse, which would flutter the house fade; the squared-envelope follower tracks the
+            // lift. A lift only falls, so the contour follows its upper envelope (suffix max): a
+            // running min would lock onto the first vibrato trough and dip the fade early.
+            long rn = take.Frames - onset;
+            if (rn < 2) return;
+            double[] rel = SquaredEnvelope(data, onset, rn, Math.Max(1, take.Rate / 25));
+            double start = rel[0];
             if (start <= 0) return;
             var contour = new float[SampleTake.ContourPoints];
             for (int p = 0; p < contour.Length; p++)
             {
-                double f = (double)p / (contour.Length - 1) * (n - 1);
-                int i0 = (int)f; double fr = f - i0;
-                double e = env[first + i0] * (1 - fr) + env[first + Math.Min(n - 1, i0 + 1)] * fr;
+                double f = (double)p / (contour.Length - 1) * (rn - 1);
+                long i0 = (long)f; double fr = f - i0;
+                double e = rel[i0] * (1 - fr) + rel[Math.Min(rn - 1, i0 + 1)] * fr;
                 double v = e / start;
                 contour[p] = (float)(v < 0 ? 0 : v > 1 ? 1 : v);
             }
-            contour[0] = 1f;
             contour[contour.Length - 1] = 0f;
+            for (int p = contour.Length - 2; p >= 0; p--)
+                if (contour[p] < contour[p + 1]) contour[p] = contour[p + 1];
+            contour[0] = 1f;
             take.ReleaseContour = contour;
         }
 
         /// <summary>
-        /// Finds a pedal-off piano take's damper fall: the loudest event in the last 1.2 s, walking
-        /// back to where it rises out of the residual decay. The segment from there to the end is
-        /// the recorded damper fall played at the note's release.
+        /// Centered moving average of the squared signal: an envelope follower that smooths the
+        /// carrier but tracks a ~5 Hz bow pulse. Pure function of the decoded take.
+        /// </summary>
+        private static double[] SquaredEnvelope(float[] data, long offset, long n, int w)
+        {
+            var env = new double[n];
+            long lo = 0, hi = 0;
+            double sum = 0;
+            for (long i = 0; i < n; i++)
+            {
+                long wantLo = Math.Max(0, i - w / 2), wantHi = Math.Min(n, i + w / 2 + 1);
+                while (hi < wantHi) { double v = data[offset + hi]; sum += v * v; hi++; }
+                while (lo < wantLo) { double v = data[offset + lo]; sum -= v * v; lo++; }
+                // Clamp roundoff: a window over digital silence can leave the sum a hair negative.
+                env[i] = Math.Sqrt(Math.Max(0, sum) / (hi - lo));
+            }
+            return env;
+        }
+
+        /// <summary>
+        /// Finds a pedal-off piano take's damper fall: a quiet thump near the end that rises out
+        /// of the settled decay. The segment from there to the end is the recorded damper fall
+        /// played at the note's release. A take that just decays to silence has no thump and so no
+        /// fall — the search must not mistake the attack or the decay tail for one. The real thumps
+        /// sit only ~2-3.5x above the noise floor, so there is no loudness threshold: a genuine
+        /// thump is told by its rise out of the floor, not its level.
         /// </summary>
         private static void DetectDamper(SampleTake take, float[] data)
         {
             double[] env = Envelope(data, take.Frames, take.Rate, 10);
-            if (env.Length < 4) { take.ReleaseOnset = Math.Max(0, take.Frames - take.Rate / 3); return; }
+            if (env.Length < 4) { take.ReleaseOnset = take.Frames; return; }
             int win = Math.Max(1, take.Rate / 100);
             int w = Math.Min(env.Length, (int)(1.2 * take.Rate) / win);
-            int tailStart = env.Length - w;
+            // Never reach back into the attack and early decay (the first third of the take).
+            int tailStart = Math.Max(env.Length - w, env.Length / 3);
+            if (tailStart >= env.Length - 1) { take.ReleaseOnset = take.Frames; return; }
             int pki = tailStart;
             for (int k = tailStart; k < env.Length; k++) if (env[k] > env[pki]) pki = k;
             double peak = env[pki];
+            if (peak <= 0) { take.ReleaseOnset = take.Frames; return; }
             int onset = pki;
             while (onset > tailStart && env[onset] > peak * 0.5) onset--;
+            // A genuine thump rises out of the floor: the walk-back stops before the window start.
+            // If it reached the start, the "peak" is the decay itself, not a damper event.
+            if (onset <= tailStart) { take.ReleaseOnset = take.Frames; return; }
             take.ReleaseOnset = Math.Min(take.Frames, (long)onset * win);
+        }
+
+        /// <summary>
+        /// Levels a looping take's sustain to a steady section tone. The VSCO susvib recordings
+        /// carry one player's deep ~5 Hz amplitude vibrato; a real section's vibrato desynchronizes
+        /// across desks, so the pulse must go while the pitch vibrato, the bow catch and the
+        /// recorded release stay. A centered moving average of the squared signal follows the
+        /// pulse (40 ms: long enough to smooth the carrier, short enough to track a 5 Hz bow
+        /// pulse); dividing by it normalizes the level. The gain eases in from 1 over 100 ms so
+        /// the attack keeps its recorded shape, and the region ends at the loop end, never the
+        /// release. The 0.05-of-median floor is a divide guard for near-silent windows.
+        /// </summary>
+        private static void FlattenSustain(SampleTake take, float[] data)
+        {
+            int rate = take.Rate;
+            long start = Math.Min(rate / 10, take.Frames / 8);
+            long n = take.LoopEnd - start;
+            int w = Math.Max(1, rate / 25);
+            if (n < 2 * w) return;
+            double[] env = SquaredEnvelope(data, start, n, w);
+            var sorted = (double[])env.Clone();
+            Array.Sort(sorted);
+            double med = sorted[sorted.Length / 2];
+            if (med <= 0) return;
+            long ramp = Math.Min(rate / 10, n);
+            for (long i = 0; i < n; i++)
+            {
+                double g = med / Math.Max(env[i], med * 0.05);
+                if (i < ramp) g = 1 + (g - 1) * i / ramp;
+                data[start + i] = (float)(data[start + i] * g);
+            }
         }
 
         // ---- piano ----
@@ -307,10 +375,12 @@ namespace Mondocanto
             var slots = new List<SampleSlot>();
             string vsco = Path.Combine(root, "vsco2ce", "Strings");
             // VSCO names middle C "C3" (+12); the solo violin uses scientific names (0). Sections
-            // outrank the solo so the strings voice stays a section across its register.
-            AddScan(slots, Path.Combine(vsco, "Cello Section", "susvib"), Timbre.Strings, loop: true, trim: 4.1f, octaveOffset: 1, priority: 0);
-            AddScan(slots, Path.Combine(vsco, "Viola Section", "susvib"), Timbre.Strings, loop: true, trim: 5.0f, octaveOffset: 1, priority: 0);
-            AddScan(slots, Path.Combine(vsco, "Violin Section", "susVib"), Timbre.Strings, loop: true, trim: 13.0f, octaveOffset: 1, priority: 0);
+            // outrank the solo so the strings voice stays a section across its register. The section
+            // takes are leveled (flatten): their recordings carry one player's amplitude vibrato,
+            // which a real section desynchronizes; the soloist's own vibrato is left as recorded.
+            AddScan(slots, Path.Combine(vsco, "Cello Section", "susvib"), Timbre.Strings, loop: true, trim: 4.1f, octaveOffset: 1, priority: 0, flatten: true);
+            AddScan(slots, Path.Combine(vsco, "Viola Section", "susvib"), Timbre.Strings, loop: true, trim: 5.0f, octaveOffset: 1, priority: 0, flatten: true);
+            AddScan(slots, Path.Combine(vsco, "Violin Section", "susVib"), Timbre.Strings, loop: true, trim: 13.0f, octaveOffset: 1, priority: 0, flatten: true);
             AddScan(slots, Path.Combine(vsco, "Solo Violin", "Arco Vib"), Timbre.Strings, loop: true, dynOrder: new[] { "p", "f" }, trim: 7.7f, octaveOffset: 0, priority: 1);
             return slots.ToArray();
         }
@@ -336,10 +406,10 @@ namespace Mondocanto
             return slots.ToArray();
         }
 
-        private static void AddScan(List<SampleSlot> slots, string dir, Timbre timbre, bool loop, string[]? dynOrder = null, float trim = 1f, int octaveOffset = 0, int priority = 0)
+        private static void AddScan(List<SampleSlot> slots, string dir, Timbre timbre, bool loop, string[]? dynOrder = null, float trim = 1f, int octaveOffset = 0, int priority = 0, bool flatten = false)
         {
             if (!Directory.Exists(dir)) return;
-            slots.AddRange(ScanNamed(dir, timbre, loop, dynOrder, trim, octaveOffset, priority));
+            slots.AddRange(ScanNamed(dir, timbre, loop, dynOrder, trim, octaveOffset, priority, flatten));
         }
 
         /// <summary>
@@ -348,7 +418,7 @@ namespace Mondocanto
         /// rr token gives round-robin alternates. Key ranges are the midpoints between neighbouring
         /// sampled roots, so every pitch maps to its nearest recorded note.
         /// </summary>
-        private static SampleSlot[] ScanNamed(string dir, Timbre timbre, bool loop, string[]? dynOrder, float trim, int octaveOffset = 0, int priority = 0)
+        private static SampleSlot[] ScanNamed(string dir, Timbre timbre, bool loop, string[]? dynOrder, float trim, int octaveOffset = 0, int priority = 0, bool flatten = false)
         {
             string[] files = Directory.GetFiles(dir, "*.wav", SearchOption.AllDirectories);
             var byRoot = new Dictionary<int, List<(int vel, string path)>>();
@@ -391,7 +461,7 @@ namespace Mondocanto
                         slot = new SampleSlot { RootPitch = root, LoKey = root, HiKey = root, LoVel = lo, HiVel = hi, Priority = priority };
                         bySlot[key] = slot;
                     }
-                    slot.Takes.Add(new SampleTake { Path = p.path, Loop = loop, Trim = trim });
+                    slot.Takes.Add(new SampleTake { Path = p.path, Loop = loop, Trim = trim, Flatten = flatten });
                 }
             }
 

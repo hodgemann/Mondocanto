@@ -247,7 +247,9 @@ namespace Mondocanto
         /// <summary>
         /// One source frame, mapped through the sustain loop when the take loops. The loop body is
         /// [LoopStart, LoopEnd - Xfade); its first Xfade frames crossfade in the tail that precedes
-        /// the wrap, so the seam is continuous.
+        /// the wrap, so the seam is continuous. The crossfade is equal-power: the head and tail are
+        /// different moments of the take (uncorrelated), so linear weights would dip the level 3 dB
+        /// at every wrap.
         /// </summary>
         private static double Frame(SampleTake take, long i)
         {
@@ -264,7 +266,7 @@ namespace Mondocanto
                         // the head so the wrap continues seamlessly from ls+xf.
                         if (i < le - xf) return data[i];
                         double t = (double)(i - (le - xf)) / xf;
-                        return data[i] * (1.0 - t) + data[ls + (i - (le - xf))] * t;
+                        return data[i] * Math.Sqrt(1.0 - t) + data[ls + (i - (le - xf))] * Math.Sqrt(t);
                     }
                     // Later passes cycle for ANY index — the note may ring far longer than the sample.
                     long q = (i - ls) % period;
@@ -272,7 +274,7 @@ namespace Mondocanto
                     if (q < xf)
                     {
                         double t = (double)q / xf;
-                        v = v * t + data[le - xf + q] * (1.0 - t);
+                        v = v * Math.Sqrt(t) + data[le - xf + q] * Math.Sqrt(1.0 - t);
                     }
                     return v;
                 }

@@ -1,4 +1,4 @@
-# Mondocanto 0.17.0
+# Mondocanto 0.18.0
 
 One performer for a written score.
 
@@ -451,11 +451,15 @@ reports `samples:` and writes nothing; `house` and `rich` never need them.
   crescendo glides rather than stepping at a layer edge; repeated strikes alternate round-robins so
   a trill never machine-guns. At a note's release — or a pedal lift — the recorded **damper fall**
   from the matching pedal-off take sounds, so a damped note stops with the piano's own recorded
-  damper sound. The fall rings briefly past the written release, as the hall tail does.
-- **Strings.** VSCO-2-CE cello, viola and violin sections plus a solo violin (CC0). Sustained notes
-  loop their take with a crossfade, so a long bow never runs out of sample; the loop ends before the
-  take's recorded release, so it never dips into the fade. A note's release follows the recorded
-  release's own contour rather than a linear ramp.
+  damper sound. The fall rings briefly past the written release, as the hall tail does. A high note
+  whose take decays to silence with no damper thump has no fall to splice — it just stops cleanly.
+- **Strings.** VSCO-2-CE cello, viola and violin sections plus a solo violin (CC0). The recordings
+  carry one player's deep amplitude vibrato, so the sustain is leveled to a steady section tone — a
+  real section's vibrato desynchronizes across desks — while the bow catch and the pitch vibrato stay.
+  Sustained notes loop their take with an equal-power crossfade, so a long bow never runs out of sample
+  and the seam keeps the level; the loop ends before the take's recorded release, so it never dips into
+  the fade. A note's release follows the recorded bow lift's own contour (the vibrato smoothed out, a
+  lift only falls) rather than a linear ramp.
 - **Horn.** VSCO-2-CE french horn (CC0), sustained and staccato takes; a staccato note picks the
   staccato recording. Sustained notes loop and release like the strings.
 - **Bell.** VCSL tubular bells (CC0), with dynamic layers and round-robins, velocity-crossfaded.
