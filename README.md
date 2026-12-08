@@ -1,4 +1,4 @@
-# Mondocanto 0.18.0
+# Mondocanto 0.19.0
 
 One performer for a written score.
 
@@ -93,9 +93,58 @@ plus one, at most 0x7FFFFFC7 (2,147,483,591) elements, the .NET 6+ array limit. 
 reports `music.length`. A piece whose sample times would not fit in 64 bits from the sample
 where the conductor starts or re-reads it reports `conductor.time` and is not played.
 
-The same seed, score, expression, intensity, sample rate and gesture set produce the same
-samples. A different seed changes how deeply each phrase breathes and how widely each phrase
-rolls its chords.
+The same seed, score, expression, intensity, sample rate, gesture set and reactive-input
+trajectory produce the same samples. A different seed changes how deeply each phrase breathes
+and how widely each phrase rolls its chords.
+
+## Reactive inputs
+
+Mondocanto is a plug-in background-music module: a host (a game, say) may change how the music
+plays while it renders, and the music follows smoothly in close to real time. The engine offers
+generic, game-agnostic knobs; the host decides what they mean — speed up as danger closes in,
+darken the register when the scene turns ominous, and so on. Intensity (above) is one such input;
+these are the others, each a method on `Conductor` a host may call as often as it likes:
+
+- **`SetTempo(perMille)`** — a global tempo scale in parts per thousand of the written tempo and
+  its marks. 1000 is the page, 500 half speed, 2000 twice as fast. It lands on the next bar line
+  and eases across that bar (an accelerando or ritardando), so the music speeds up or slows down
+  rather than jumping. Frequent calls coalesce to the last one before the bar.
+- **`SetExpression(n)`** — the interpretive expression, live: 0 is the metronomic page, higher a
+  freer, breathing reading. Lands on the next bar line.
+- **`SetRegister(semitones)`** — a global transposition: negative darker and heavier, positive
+  brighter and higher. Lands on the next bar line; a note already ringing keeps its pitch until it
+  releases. A transposed pitch is held to the MIDI range 0–127 the instruments can sound.
+- **`SetArticulation(perMille)`** — a global scale on the sounding note length: below 1000 detaches
+  the notes (shorter, more agitated), above 1000 flows them together (longer, more legato). Lands on
+  the next bar line.
+- **`SetBrightness(perMille)`** — a tone-color tilt: above 1000 leans the spectrum toward the upper
+  partials (brighter, edgier), below 1000 toward the fundamental (darker, warmer). It shapes the
+  spectrum, not the loudness, and eases smoothly on the mix bus over a fraction of a second rather
+  than waiting for a bar line. It works on every sound.
+
+A bar-line change re-reads the piece through the same join as an intensity change: a note already
+sounding keeps its attack and the shape its strike or bow gave it, and a chord is never cut in half.
+With no reactive input given, every render is byte-identical to the page. The same input trajectory
+(the same calls at the same playhead positions) produces the same samples independent of the buffer
+size the host mixes in. There is no upper cap on tempo, expression or articulation; only the real
+representation bounds (MIDI range, 64-bit sample time, the tick-array limit) constrain.
+
+The command line exposes them as static scales for a whole render and as bar-line cues for a
+trajectory:
+
+```bash
+dotnet run --project src/Mondocanto.Cli -- render --out fast.wav --tempo 1500
+dotnet run --project src/Mondocanto.Cli -- render --out dark.wav --register -12 --brightness 700
+dotnet run --project src/Mondocanto.Cli -- render --out rise.wav --seconds 30 --cue 5:tempo=1700
+dotnet run --project src/Mondocanto.Cli -- render --out scene.wav --seconds 40 --cue 5:tempo=1300,register=-4,articulation=800 --cue 9:tempo=1600,register=-8
+```
+
+`--tempo`, `--register`, `--articulation` and `--brightness` set a scale for the whole render.
+`--cue BAR:key=val[,key=val...]` (repeatable) changes the reading on a bar counted from 1 as played
+across pieces, like `--change`; the keys are `level`, `expression`, `tempo`, `register` and
+`articulation`. Cues play in bar order, and a cue carries the inputs of the bars before it.
+Brightness is a bus tilt, not a bar-line reading, so it is set with `--brightness` rather than a cue.
+A render with no reactive option is the same file as before.
 
 ## Reading a score
 
@@ -422,8 +471,9 @@ Rich keeps the same note times, gestures and expression as house — it changes 
   `--seconds` playback carries the same hall across pieces. The rich partials are band-limited to
   the sample rate's Nyquist, so none fold back as a spurious tone.
 
-Rich is deterministic: the same seed, score, expression, intensity, sample rate, gesture set and
-sound always produce the same samples, independent of the buffer size a host mixes in. The noise
+Rich is deterministic: the same seed, score, expression, intensity, sample rate, gesture set,
+sound and reactive-input trajectory always produce the same samples, independent of the buffer
+size a host mixes in. The noise
 and unison are pure functions of each note's identity and age, and `rich` is part of the
 determinism key. The house sound stays byte-identical to the shipped references; rich renders to a
 new file and never re-baselines the house listening pieces. The four timbres and the score-reading
@@ -473,8 +523,8 @@ cubic interpolation; the hall reverb rings on the sampled bus as it does on rich
 sampled export mixes the same two-second tail (which also carries the piano's damper fall).
 
 Sampled is deterministic: the same seed, score, expression, intensity, sample rate, gesture set,
-sound **and sample library** always produce the same samples, independent of the buffer size a host
-mixes in. Round-robin and layer choice are pure functions of the note's identity, never of playback
+sound, reactive-input trajectory **and sample library** always produce the same samples, independent
+of the buffer size a host mixes in. Round-robin and layer choice are pure functions of the note's identity, never of playback
 history. The house sound stays byte-identical to the shipped references. The engine decodes WAV and
 reads the sample maps itself (a minimal SFZ reader and filename scanning) — no audio library is
 linked, and the library still targets netstandard2.1 with System.* only.

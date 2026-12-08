@@ -36,7 +36,7 @@ internal static class Program
 
     internal static int Run(string[] args, TextWriter stdout, TextWriter stderr)
     {
-        const string usage = "mondocanto render --out file.wav [--score file.mid] [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride|strings] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|bowing|all|none] [--sound house|rich|sampled] [--change BAR:LEVEL ...]";
+        const string usage = "mondocanto render --out file.wav [--score file.mid] [--seed N] [--level N] [--expression N] [--seconds N] [--rate N] [--piece lantern|stride|strings] [--isolate rubato|roll|lead|voicing|tenuto|agogic|breath|hands|bowing|all|none] [--sound house|rich|sampled] [--tempo PM] [--register N] [--articulation PM] [--brightness PM] [--change BAR:LEVEL ...] [--cue BAR:key=val,... ...]";
         if (args.Length == 0)
         {
             stderr.WriteLine(usage);
@@ -60,7 +60,11 @@ internal static class Program
         Sound sound = Sound.House;
         string piece = "lantern";
         string? scorePath = null;
-        var cues = new List<(long Bar, int Level)>();
+        int tempo = 1000;
+        int register = 0;
+        int articulation = 1000;
+        int brightness = 1000;
+        var cueSpecs = new List<(long Bar, string Spec)>();
         for (int i = 1; i < args.Length; i++)
         {
             string opt = args[i];
@@ -107,21 +111,40 @@ internal static class Program
                 else if (name == "sampled") sound = Sound.Sampled;
                 else throw new ArgumentException("unknown sound '" + name + "'; choose house, rich or sampled");
             }
+            else if (opt == "--tempo") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--tempo'"); tempo = number; }
+            else if (opt == "--register") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--register'"); register = number; }
+            else if (opt == "--articulation") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--articulation'"); articulation = number; }
+            else if (opt == "--brightness") { if (!TakeInt(args, ref i, out number)) throw new ArgumentException("invalid integer value for '--brightness'"); brightness = number; }
             else if (opt == "--change")
             {
                 if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
                     throw new ArgumentException("missing BAR:LEVEL for --change");
-                cues.Add(ParseChange(args[++i]));
+                (long bar, int cueLevel) = ParseChange(args[++i]);
+                cueSpecs.Add((bar, "level=" + cueLevel.ToString(CultureInfo.InvariantCulture)));
+            }
+            else if (opt == "--cue")
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("missing BAR:key=val for --cue");
+                cueSpecs.Add(ParseCue(args[++i]));
             }
             else throw new ArgumentException("unknown or incomplete music option '" + opt + "'");
         }
         if (outPath == null || string.IsNullOrWhiteSpace(outPath)) throw new ArgumentException("mondocanto render needs --out file.wav");
         if (rate <= 0) throw new ArgumentException("sample rate must be a positive number of samples per second");
         if (seconds < 0) throw new ArgumentException("seconds must be zero (one pass of the prelude) or positive");
+        if (tempo <= 0) throw new ArgumentException("tempo must be a positive number of parts per thousand");
+        if (articulation <= 0) throw new ArgumentException("articulation must be a positive number of parts per thousand");
+        if (brightness < 0) throw new ArgumentException("brightness must be zero or positive parts per thousand");
 
         var plan = new PerformancePlan(seed, level, expression, rate);
         plan.Gestures = gestures;
         plan.Sound = sound;
+        plan.TempoPerMille = tempo;
+        plan.RegisterSemitones = register;
+        plan.ArticulationPerMille = articulation;
+        plan.BrightnessPerMille = brightness;
+        var cues = FoldCues(plan, cueSpecs);
         if (sound == Sound.Sampled && !SampledVoice.Available)
         {
             stderr.WriteLine("samples: no sample library found — run scripts/fetch-samples.sh (or set MONDOCANTO_SAMPLES to a samples directory)");
@@ -208,9 +231,15 @@ internal static class Program
                 return 1;
             }
             long begun = dry.BarsBegun;
-            foreach ((long cueBar, int cueLevel) in cues)
+            foreach ((long cueBar, string spec) in cueSpecs)
                 if (cueBar > begun)
-                    stderr.WriteLine("notice: --change " + cueBar + ":" + cueLevel + ": the render ends before bar " + cueBar);
+                {
+                    // A level-only cue keeps the --change wording; a mixed cue reads as --cue.
+                    string label = spec.StartsWith("level=", StringComparison.Ordinal) && spec.IndexOf(',') < 0
+                        ? "--change " + cueBar + ":" + spec.Substring("level=".Length)
+                        : "--cue " + cueBar + ":" + spec;
+                    stderr.WriteLine("notice: " + label + ": the render ends before bar " + cueBar);
+                }
         }
         // A one-pass rich or sampled export holds at the score end and mixes silence so the hall
         // decays into it instead of being cut off mid-tail. Continuous (--seconds) playback carries
@@ -256,6 +285,72 @@ internal static class Program
             throw new ArgumentException("--change takes BAR:LEVEL, for example 5:3; got '" + value + "'");
         if (bar < 1) throw new ArgumentException("--change bars count from 1; got '" + value + "'");
         return (bar, level);
+    }
+
+    private static (long Bar, string Spec) ParseCue(string value)
+    {
+        int colon = value.IndexOf(':');
+        if (colon <= 0
+            || !long.TryParse(value.Substring(0, colon), NumberStyles.Integer, CultureInfo.InvariantCulture, out long bar))
+            throw new ArgumentException("--cue takes BAR:key=val[,key=val...], for example 5:tempo=1500; got '" + value + "'");
+        if (bar < 1) throw new ArgumentException("--cue bars count from 1; got '" + value + "'");
+        string spec = value.Substring(colon + 1);
+        if (spec.Length == 0) throw new ArgumentException("--cue needs at least one key=val; got '" + value + "'");
+        return (bar, spec);
+    }
+
+    /// <summary>
+    /// Folds cue specs into full readings: each cue carries the plan's other inputs unchanged, so a
+    /// level-only cue is the page's expression, tempo, register and articulation with a new intensity.
+    /// </summary>
+    private static List<(long Bar, Reading Reading)> FoldCues(PerformancePlan plan, List<(long Bar, string Spec)> specs)
+    {
+        var cues = new List<(long Bar, Reading Reading)>(specs.Count);
+        if (specs.Count == 0) return cues;
+        // Fold in bar order (stable, so cues on one bar keep their typed order): a cue carries the
+        // inputs of the bars before it, not the bars typed before it.
+        var order = new List<int>(specs.Count);
+        for (int i = 0; i < specs.Count; i++) order.Add(i);
+        order.Sort(delegate (int a, int b)
+        {
+            int cmp = specs[a].Bar.CompareTo(specs[b].Bar);
+            return cmp != 0 ? cmp : a.CompareTo(b);
+        });
+        var running = new Reading
+        {
+            Level = plan.IntensityLevel,
+            Expression = plan.Expression,
+            TempoPerMille = plan.TempoPerMille,
+            RegisterSemitones = plan.RegisterSemitones,
+            ArticulationPerMille = plan.ArticulationPerMille,
+        };
+        foreach (int idx in order)
+        {
+            (long bar, string spec) = specs[idx];
+            foreach (string part in spec.Split(','))
+            {
+                int eq = part.IndexOf('=');
+                if (eq <= 0 || !int.TryParse(part.Substring(eq + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int val))
+                    throw new ArgumentException("--cue takes key=val with an integer value; got '" + part + "'");
+                switch (part.Substring(0, eq).Trim().ToLowerInvariant())
+                {
+                    case "level": running.Level = val; break;
+                    case "expression":
+                        if (val < 0) throw new ArgumentException("--cue expression must be zero or positive; got '" + part + "'");
+                        running.Expression = val; break;
+                    case "tempo":
+                        if (val <= 0) throw new ArgumentException("--cue tempo must be a positive number of parts per thousand; got '" + part + "'");
+                        running.TempoPerMille = val; break;
+                    case "register": running.RegisterSemitones = val; break;
+                    case "articulation":
+                        if (val <= 0) throw new ArgumentException("--cue articulation must be a positive number of parts per thousand; got '" + part + "'");
+                        running.ArticulationPerMille = val; break;
+                    default: throw new ArgumentException("unknown --cue key '" + part.Substring(0, eq) + "'; choose level, expression, tempo, register or articulation");
+                }
+            }
+            cues.Add((bar, running));
+        }
+        return cues;
     }
 
     private static HouseGestures ParseGestures(string value)

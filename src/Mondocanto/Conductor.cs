@@ -97,6 +97,32 @@ namespace Mondocanto
     }
 
     /// <summary>
+    /// A full bar-line reading: the intensity level and the reactive inputs that re-read the piece
+    /// together (expression, tempo scale, register shift, articulation scale). A change to any of
+    /// them lands on the next bar line through the same join, so a chord is never cut in half.
+    /// Brightness is not here: it is a smooth tilt on the mix bus, not a re-reading.
+    /// </summary>
+    internal struct Reading : IEquatable<Reading>
+    {
+        public int Level;
+        public int Expression;
+        public int TempoPerMille;
+        public int RegisterSemitones;
+        public int ArticulationPerMille;
+
+        public bool Equals(Reading other)
+        {
+            return Level == other.Level && Expression == other.Expression && TempoPerMille == other.TempoPerMille
+                && RegisterSemitones == other.RegisterSemitones && ArticulationPerMille == other.ArticulationPerMille;
+        }
+
+        public override bool Equals(object? obj) => obj is Reading other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(Level, Expression, TempoPerMille, RegisterSemitones, ArticulationPerMille);
+        public static bool operator ==(Reading a, Reading b) => a.Equals(b);
+        public static bool operator !=(Reading a, Reading b) => !a.Equals(b);
+    }
+
+    /// <summary>
     /// Plays a rotation. Intensity changes take effect on the next bar line so a chord is not cut in half.
     /// Skip and a removed current piece start the next piece at once. An empty rotation is silence.
     /// The conductor copies the rotation it is given. Skip and remove on this object are what playback follows.
@@ -113,7 +139,7 @@ namespace Mondocanto
         private long _origin;
         private long _end = long.MaxValue;
         private int _pendingBar = -1;
-        private int _pendingLevel;
+        private Reading _pendingReading;
         private float[] _mono = Array.Empty<float>();
         // The rich and sampled sounds' hall reverb, created on first write; the house sound leaves it null.
         private HallReverb? _reverb;
@@ -128,13 +154,13 @@ namespace Mondocanto
         private long[] _barsBeforeJoin = Array.Empty<long>();
         private long _endBeforeJoin;
         private string[] _issuesBeforeJoin = Array.Empty<string>();
-        private int _levelBeforeJoin;
+        private Reading _readingBeforeJoin;
         private int _barStartsBeforeJoin;
         private int _joinedIndex = -1;
         private int _issueLogBeforeJoin;
         // Intensity cues by bar number as played (1-based, counted across pieces), in bar order
         // and, within a bar, in the order given. Empty unless a host asked for cues.
-        private readonly (long Bar, int Level)[] _cues = Array.Empty<(long, int)>();
+        private readonly (long Bar, Reading Reading)[] _cues = Array.Empty<(long, Reading)>();
         private int _cueNext;
         private long _barsBegun;
         private int _barStarts;
@@ -143,15 +169,27 @@ namespace Mondocanto
         // The latest bar line counted and the level in force when the playhead reached it, before
         // its cues: a cut that leaves its bars unbegun hands that level on with their numbers.
         private long _lineSample = -1;
-        private int _levelAtLine;
+        private Reading _readingAtLine;
         // Set when a cut left bars unbegun: the level the next piece reads them at, unless the host
         // changes intensity first or this piece plays on.
-        private int _carryLevel;
+        private Reading _carryReading;
         private bool _hasCarry;
         // A change made on a piece's first bar after its cues, when the piece is skipped before it
         // sounds: it acts again after the next piece's first-bar cues.
-        private int _afterFirstCues;
+        private Reading _afterFirstCuesReading;
         private bool _hasAfterFirstCues;
+        // The brightness tilt on the mix bus: a target in per-mille, eased from the value it had
+        // when the host last changed it. _tiltLow is the one-pole low-pass state the tilt leans on.
+        // Brightness is not part of the bar-line reading: it eases on the bus, not at a bar line.
+        private bool _hasBrightness;
+        private int _brightnessFrom = 1000;
+        private long _brightnessRampStart;
+        private long _brightnessRampSamples;
+        private double _tiltLow;
+        // Output frames handed to the host, advanced by every Mix even when the musical playhead
+        // holds at a piece end or stops on an empty rotation. The brightness ramp is anchored to
+        // this, so it eases over the frames actually written, not the playhead's progress.
+        private long _written;
         // With cues, every issue met while playing, since a later piece or bar clears Issues().
         private readonly List<string> _issueLog = new List<string>();
 
@@ -164,22 +202,37 @@ namespace Mondocanto
                     var snapshot = new PerformancePlan(_plan.Seed, _plan.IntensityLevel, _plan.Expression, _plan.SampleRate);
                     snapshot.Gestures = _plan.Gestures;
                     snapshot.Sound = _plan.Sound;
+                    snapshot.TempoPerMille = _plan.TempoPerMille;
+                    snapshot.RegisterSemitones = _plan.RegisterSemitones;
+                    snapshot.ArticulationPerMille = _plan.ArticulationPerMille;
+                    snapshot.BrightnessPerMille = _plan.BrightnessPerMille;
                     return snapshot;
                 }
             }
         }
 
-        public Conductor(Rotation rotation, PerformancePlan plan) : this(rotation, plan, null)
+        public Conductor(Rotation rotation, PerformancePlan plan)
+            : this(rotation, plan, (IList<(long Bar, Reading Reading)>?)null)
         {
         }
 
         /// <summary>
-        /// A conductor that changes intensity at bars counted as played from the start: bar 1 is the
-        /// first bar of the first piece and the count runs on through later pieces. A cue on a piece's
-        /// first bar reads that piece at the new level; any other cue lands on its bar line before a
-        /// sample of the bar sounds. Cues on one bar act in the order given. Bars below 1 never come.
+        /// A conductor that changes intensity at bars counted as played from the start. Each level
+        /// cue carries the plan's other readings unchanged, so a level-only cue is the page's
+        /// expression, tempo, register and articulation with a new intensity.
         /// </summary>
         internal Conductor(Rotation rotation, PerformancePlan plan, IList<(long Bar, int Level)>? cues)
+            : this(rotation, plan, FoldLevelCues(plan, cues))
+        {
+        }
+
+        /// <summary>
+        /// A conductor that changes the reading at bars counted as played from the start: bar 1 is the
+        /// first bar of the first piece and the count runs on through later pieces. A cue on a piece's
+        /// first bar reads that piece at the new reading; any other cue lands on its bar line before a
+        /// sample of the bar sounds. Cues on one bar act in the order given. Bars below 1 never come.
+        /// </summary>
+        internal Conductor(Rotation rotation, PerformancePlan plan, IList<(long Bar, Reading Reading)>? cues)
         {
             if (rotation == null) throw new ArgumentNullException(nameof(rotation));
             if (plan == null) throw new ArgumentNullException(nameof(plan));
@@ -189,9 +242,15 @@ namespace Mondocanto
             _plan = new PerformancePlan(plan.Seed, plan.IntensityLevel, plan.Expression, sampleRate);
             _plan.Gestures = plan.Gestures;
             _plan.Sound = plan.Sound;
+            _plan.TempoPerMille = plan.TempoPerMille;
+            _plan.RegisterSemitones = plan.RegisterSemitones;
+            _plan.ArticulationPerMille = plan.ArticulationPerMille;
+            _plan.BrightnessPerMille = plan.BrightnessPerMille;
+            _hasBrightness = plan.BrightnessPerMille != 1000;
+            _brightnessFrom = plan.BrightnessPerMille;
             if (cues != null && cues.Count > 0)
             {
-                var ordered = new List<(long Bar, int Level)>(cues);
+                var ordered = new List<(long Bar, Reading Reading)>(cues);
                 var order = new List<int>(ordered.Count);
                 for (int i = 0; i < ordered.Count; i++) order.Add(i);
                 // A stable sort keeps the given order within a bar.
@@ -200,11 +259,44 @@ namespace Mondocanto
                     int cmp = ordered[a].Bar.CompareTo(ordered[b].Bar);
                     return cmp != 0 ? cmp : a.CompareTo(b);
                 });
-                _cues = new (long, int)[order.Count];
+                _cues = new (long, Reading)[order.Count];
                 for (int i = 0; i < order.Count; i++) _cues[i] = ordered[order[i]];
                 while (_cueNext < _cues.Length && _cues[_cueNext].Bar < 1) _cueNext++;
             }
             StartCurrent();
+        }
+
+        private static IList<(long Bar, Reading Reading)>? FoldLevelCues(PerformancePlan plan, IList<(long Bar, int Level)>? cues)
+        {
+            if (cues == null || cues.Count == 0) return null;
+            Reading running = ReadingOf(plan);
+            var folded = new List<(long Bar, Reading Reading)>(cues.Count);
+            for (int i = 0; i < cues.Count; i++)
+            {
+                running.Level = cues[i].Level;
+                folded.Add((cues[i].Bar, running));
+            }
+            return folded;
+        }
+
+        private static Reading ReadingOf(PerformancePlan plan) => new Reading
+        {
+            Level = plan.IntensityLevel,
+            Expression = plan.Expression,
+            TempoPerMille = plan.TempoPerMille,
+            RegisterSemitones = plan.RegisterSemitones,
+            ArticulationPerMille = plan.ArticulationPerMille,
+        };
+
+        private Reading PlanReading() => ReadingOf(_plan);
+
+        private void SetPlanReading(Reading reading)
+        {
+            _plan.IntensityLevel = reading.Level;
+            _plan.Expression = reading.Expression;
+            _plan.TempoPerMille = reading.TempoPerMille;
+            _plan.RegisterSemitones = reading.RegisterSemitones;
+            _plan.ArticulationPerMille = reading.ArticulationPerMille;
         }
 
         /// <summary>With cues, every issue met so far, including those a later piece cleared from Issues().</summary>
@@ -244,7 +336,70 @@ namespace Mondocanto
 
         public void SetIntensity(int level)
         {
-            lock (_gate) SetIntensityLocked(level);
+            lock (_gate) { Reading reading = TargetReading(); reading.Level = level; SetReadingLocked(reading); }
+        }
+
+        /// <summary>
+        /// Changes the interpretive expression while playing: 0 is the page, higher is a freer
+        /// reading. Lands on the next bar line; a note already sounding keeps its shape.
+        /// </summary>
+        public void SetExpression(int expression)
+        {
+            if (expression < 0) throw new ArgumentOutOfRangeException(nameof(expression), "Expression must be zero or positive.");
+            lock (_gate) { Reading reading = TargetReading(); reading.Expression = expression; SetReadingLocked(reading); }
+        }
+
+        /// <summary>
+        /// Changes the tempo while playing, in parts per thousand of the written tempo: 500 is half
+        /// speed, 2000 twice as fast. Lands on the next bar line and eases across it, so the music
+        /// accelerates or ritards rather than jumping. A note already sounding keeps its attack.
+        /// </summary>
+        public void SetTempo(int perMille)
+        {
+            if (perMille <= 0) throw new ArgumentOutOfRangeException(nameof(perMille), "Tempo must be a positive number of parts per thousand.");
+            lock (_gate) { Reading reading = TargetReading(); reading.TempoPerMille = perMille; SetReadingLocked(reading); }
+        }
+
+        /// <summary>
+        /// Shifts the register while playing, in semitones: negative is darker, positive brighter.
+        /// Lands on the next bar line; a note already ringing keeps its pitch until it releases.
+        /// </summary>
+        public void SetRegister(int semitones)
+        {
+            lock (_gate) { Reading reading = TargetReading(); reading.RegisterSemitones = semitones; SetReadingLocked(reading); }
+        }
+
+        /// <summary>
+        /// Changes the articulation while playing, in parts per thousand of the sounding note length:
+        /// below 1000 detaches the notes, above 1000 flows them together. Lands on the next bar line.
+        /// </summary>
+        public void SetArticulation(int perMille)
+        {
+            if (perMille <= 0) throw new ArgumentOutOfRangeException(nameof(perMille), "Articulation must be a positive number of parts per thousand.");
+            lock (_gate) { Reading reading = TargetReading(); reading.ArticulationPerMille = perMille; SetReadingLocked(reading); }
+        }
+
+        /// <summary>
+        /// Changes the tone brightness while playing, in parts per thousand: above 1000 is brighter
+        /// and edgier, below 1000 darker and warmer. It tilts the spectrum, not the loudness, and
+        /// eases smoothly on the mix bus rather than waiting for a bar line.
+        /// </summary>
+        public void SetBrightness(int perMille)
+        {
+            if (perMille < 0) throw new ArgumentOutOfRangeException(nameof(perMille), "Brightness must be zero or positive parts per thousand.");
+            lock (_gate) SetBrightnessLocked(perMille);
+        }
+
+        /// <summary>
+        /// The reading a new host change builds on: the pending one if a bar is waiting, else a
+        /// first-bar override still waiting to sound, else the plan's. Building on the waiting
+        /// override keeps its other inputs when a newer change touches only one field.
+        /// </summary>
+        private Reading TargetReading()
+        {
+            if (_pendingBar >= 0) return _pendingReading;
+            if (_hasAfterFirstCues) return _afterFirstCuesReading;
+            return PlanReading();
         }
 
         public void Skip()
@@ -254,7 +409,7 @@ namespace Mondocanto
                 // Bars already played into stay counted. A cue on a bar not yet played waits for the next piece.
                 ReleaseUnheardFirstBar();
                 CountPlayedBars();
-                if (_pendingBar >= 0) _plan.IntensityLevel = _pendingLevel;
+                if (_pendingBar >= 0) SetPlanReading(_pendingReading);
                 _pendingBar = -1;
                 _rotation.Skip();
                 StartCurrent();
@@ -272,7 +427,7 @@ namespace Mondocanto
                     ReleaseUnheardFirstBar();
                     CountPlayedBars();
                     // A change that was waiting for the next bar still belongs to the piece that follows.
-                    if (_pendingBar >= 0) _plan.IntensityLevel = _pendingLevel;
+                    if (_pendingBar >= 0) SetPlanReading(_pendingReading);
                     _pendingBar = -1;
                     StartCurrent();
                 }
@@ -294,6 +449,7 @@ namespace Mondocanto
             if (frames <= 0) return;
             lock (_gate)
             {
+                long writeStart = _written;
                 if (_mono.Length < frames) _mono = new float[frames];
                 for (int i = 0; i < frames; i++) _mono[i] = 0f;
                 int done = 0;
@@ -370,23 +526,24 @@ namespace Mondocanto
                 }
                 // Count the bars this buffer played into, so the count is exact between calls.
                 CountPlayedBars();
-                Write(interleaved, channels, frames, volume);
+                _written += frames;
+                Write(interleaved, channels, frames, volume, writeStart);
             }
         }
 
-        private void SetIntensityLocked(int level)
+        private void SetReadingLocked(Reading reading)
         {
-            // The host's change comes after any level a cut handed on.
+            // The host's change comes after any reading a cut handed on.
             _hasCarry = false;
             // A host change on a first bar that has not sounded is an override that stays with the
             // bar until it plays, across skips and cue cuts alike. While that override is still
             // waiting, any newer host change supersedes it, even across fallback silence.
             if (_cursor == _origin || _hasAfterFirstCues)
             {
-                _afterFirstCues = level;
+                _afterFirstCuesReading = reading;
                 _hasAfterFirstCues = true;
             }
-            if (level == _plan.IntensityLevel)
+            if (reading == PlanReading())
             {
                 _pendingBar = -1;
                 return;
@@ -398,21 +555,40 @@ namespace Mondocanto
                 : BarIndexAt(_cursor);
             if (here >= 0)
             {
-                _pendingLevel = level;
+                _pendingReading = reading;
                 _pendingBar = here;
                 ApplyAtBar();
                 return;
             }
             int next = NextBarAfter(_cursor);
-            _pendingLevel = level;
+            _pendingReading = reading;
             _pendingBar = next < 0 ? int.MaxValue : next;
+        }
+
+        private void SetBrightnessLocked(int perMille)
+        {
+            // Ease from the tilt the bus has at the output frame now, so a change never steps.
+            _brightnessFrom = BrightnessAt(_written);
+            _plan.BrightnessPerMille = perMille;
+            _brightnessRampStart = _written;
+            _brightnessRampSamples = (long)HouseStyle.BrightnessRampMs * _plan.SampleRate / 1000;
+            _hasBrightness = true;
+        }
+
+        /// <summary>The brightness tilt in per-mille at an absolute sample, eased across its ramp.</summary>
+        private int BrightnessAt(long sample)
+        {
+            if (!_hasBrightness) return 1000;
+            if (_brightnessRampSamples <= 0 || sample >= _brightnessRampStart + _brightnessRampSamples) return _plan.BrightnessPerMille;
+            if (sample <= _brightnessRampStart) return _brightnessFrom;
+            return _brightnessFrom + (int)((long)(_plan.BrightnessPerMille - _brightnessFrom) * (sample - _brightnessRampStart) / _brightnessRampSamples);
         }
 
         private void StartCurrent()
         {
             if (_pendingBar == int.MaxValue)
             {
-                _plan.IntensityLevel = _pendingLevel;
+                SetPlanReading(_pendingReading);
                 _pendingBar = -1;
             }
             _origin = _cursor;
@@ -432,10 +608,10 @@ namespace Mondocanto
                 _pendingBar = -1;
                 return;
             }
-            // Bars a cut left unbegun are read at the level in force when their line was reached.
-            if (_hasCarry) _plan.IntensityLevel = _carryLevel;
-            // A cue on the first bar of this piece reads the piece at the cued level.
-            int levelBeforeCue = _plan.IntensityLevel;
+            // Bars a cut left unbegun are read at the reading in force when their line was reached.
+            if (_hasCarry) SetPlanReading(_carryReading);
+            // A cue on the first bar of this piece reads the piece at the cued reading.
+            Reading readingBeforeCue = PlanReading();
             int firstCue = _cueNext;
             long firstBar = _barsBegun + 1;
             // Cues taken for bars a cut left unbegun belong to the bars that now take those numbers.
@@ -443,14 +619,14 @@ namespace Mondocanto
             while (firstCue > 0 && _cues[firstCue - 1].Bar >= firstBar) firstCue--;
             while (firstCue < _cues.Length && _cues[firstCue].Bar < firstBar) firstCue++;
             while (firstCue < _cues.Length && _cues[firstCue].Bar == firstBar)
-                _plan.IntensityLevel = _cues[firstCue++].Level;
+                SetPlanReading(_cues[firstCue++].Reading);
             // A change made after these cues on a skipped piece's first bar still comes after them.
-            if (_hasAfterFirstCues) _plan.IntensityLevel = _afterFirstCues;
+            if (_hasAfterFirstCues) SetPlanReading(_afterFirstCuesReading);
             Realization made = Performer.Realize(score, _plan, _issues);
             if (_issues.Count > 0 || made.LengthSamples <= 0)
             {
                 // No bar of this piece is played, so the cue waits for the next piece.
-                _plan.IntensityLevel = levelBeforeCue;
+                SetPlanReading(readingBeforeCue);
                 if (_cues.Length > 0) _issueLog.AddRange(_issues);
                 _notes = Array.Empty<ScheduledNote>();
                 _bars = Array.Empty<long>();
@@ -460,7 +636,7 @@ namespace Mondocanto
             }
             if (!Fits(made, _origin))
             {
-                _plan.IntensityLevel = levelBeforeCue;
+                SetPlanReading(readingBeforeCue);
                 _issues.Add(TimeIssue(score, _origin));
                 if (_cues.Length > 0) _issueLog.AddRange(_issues);
                 _notes = Array.Empty<ScheduledNote>();
@@ -484,9 +660,9 @@ namespace Mondocanto
                 _barsBegun++;
                 _nextBar = 1;
                 _lineSample = _bars[0];
-                // The first bar's line is reached before its cues: a cut here hands on the level
-                // the piece was read at going in, not the level its first-bar cue chose.
-                _levelAtLine = levelBeforeCue;
+                // The first bar's line is reached before its cues: a cut here hands on the reading
+                // the piece was read at going in, not the reading its first-bar cue chose.
+                _readingAtLine = readingBeforeCue;
             }
         }
 
@@ -531,7 +707,7 @@ namespace Mondocanto
                 if (_bars[_nextBar] != _lineSample)
                 {
                     _lineSample = _bars[_nextBar];
-                    _levelAtLine = _plan.IntensityLevel;
+                    _readingAtLine = PlanReading();
                 }
                 // The piece plays on past a cut that was undone: its bars keep their numbers here.
                 _hasCarry = false;
@@ -539,18 +715,18 @@ namespace Mondocanto
                 _nextBar++;
                 while (_cueNext < _cues.Length && _cues[_cueNext].Bar <= _barsBegun)
                 {
-                    (long bar, int level) = _cues[_cueNext++];
+                    (long bar, Reading reading) = _cues[_cueNext++];
                     // A cue whose bar line slipped past without a stop cannot land on it; it is dropped.
                     if (bar == _barsBegun && onTheLine)
                     {
                         // The written bar is the one just counted, even when another bar line shares its sample.
-                        if (level == _plan.IntensityLevel)
+                        if (reading == PlanReading())
                         {
                             _pendingBar = -1;
                         }
                         else
                         {
-                            _pendingLevel = level;
+                            _pendingReading = reading;
                             _pendingBar = _nextBar - 1;
                             ApplyAtBar();
                         }
@@ -588,7 +764,7 @@ namespace Mondocanto
                     }
                     if (released && _lineSample == _cursor)
                     {
-                        _carryLevel = _levelAtLine;
+                        _carryReading = _readingAtLine;
                         _hasCarry = true;
                     }
                     break;
@@ -624,7 +800,7 @@ namespace Mondocanto
         private void ApplyAtBar()
         {
             int barIndex = _pendingBar;
-            int level = _pendingLevel;
+            Reading reading = _pendingReading;
             _pendingBar = -1;
             if (barIndex < 0 || barIndex >= _bars.Length) return;
             long barAt = _bars[barIndex];
@@ -632,7 +808,7 @@ namespace Mondocanto
             {
                 // A second change on the same bar, before a sample of it has sounded, starts from
                 // the state the first change found: changes at one bar act as one change to the
-                // last level, and a change back to the first level leaves everything as it was.
+                // last reading, and a change back to the first reading leaves everything as it was.
                 _notes = _notesBeforeJoin;
                 _bars = _barsBeforeJoin;
                 _end = _endBeforeJoin;
@@ -640,12 +816,15 @@ namespace Mondocanto
                 _issues.AddRange(_issuesBeforeJoin);
                 _barStarts = _barStartsBeforeJoin;
                 _breathStarted = CloneBreath(_breathStartedBeforeJoin);
+                // Put the reading the first change found back into the plan, so the net change ramps
+                // from the tempo that was actually playing, not from the first change's tempo.
+                SetPlanReading(_readingBeforeJoin);
                 // The reading this change replaces never plays: its issues are not kept.
                 if (_issueLog.Count > _issueLogBeforeJoin) _issueLog.RemoveRange(_issueLogBeforeJoin, _issueLog.Count - _issueLogBeforeJoin);
-                if (level == _levelBeforeJoin)
+                if (reading == _readingBeforeJoin)
                 {
                     // The join marker stays: a further change on this sample is still on this bar.
-                    _plan.IntensityLevel = level;
+                    SetPlanReading(reading);
                     return;
                 }
                 if (barIndex >= _bars.Length || _bars[barIndex] != barAt) barIndex = BarIndexAt(barAt);
@@ -660,18 +839,29 @@ namespace Mondocanto
                 _barsBeforeJoin = _bars;
                 _endBeforeJoin = _end;
                 _issuesBeforeJoin = _issues.ToArray();
-                _levelBeforeJoin = _plan.IntensityLevel;
+                _readingBeforeJoin = PlanReading();
                 _barStartsBeforeJoin = _barStarts;
                 _breathStartedBeforeJoin = CloneBreath(_breathStarted);
             }
             ScheduledNote[] before = _notes;
-            _plan.IntensityLevel = level;
             Score? score = _rotation.Current;
             if (score == null) return;
             long barTicks = score.Divisions > 0 && score.BeatsPerBar > 0 ? (long)score.Divisions * score.BeatsPerBar : 0;
             long barTick = barTicks > 0 ? barIndex * barTicks : 0;
+            int oldTempo = _plan.TempoPerMille;
+            SetPlanReading(reading);
+            // A speed change eases across the landing bar instead of jumping: hold the old scale
+            // before it, ramp old to new over it, settle at the new scale after. Cleared after the
+            // re-reading so later readings use the settled scale.
+            if (reading.TempoPerMille != oldTempo && barTicks > 0)
+            {
+                _plan.TempoRampFrom = oldTempo;
+                _plan.TempoRampStart = barTick;
+                _plan.TempoRampEnd = barTick + barTicks;
+            }
             var fresh = new List<string>();
             Realization made = Performer.Realize(score, _plan, fresh);
+            _plan.TempoRampFrom = 0;
             bool failed = fresh.Count > 0 || made.BarSamples.Length <= barIndex;
             // Both are sample times at or after zero, so the difference fits.
             long shift = failed ? 0 : barAt - made.BarSamples[barIndex];
@@ -704,7 +894,7 @@ namespace Mondocanto
             bool bowFits = true;
             if (_plan.Expression > 0)
             {
-                int response = HouseStyle.IntensityResponse(level);
+                int response = HouseStyle.IntensityResponse(reading.Level);
                 long amount = (long)((System.Numerics.BigInteger)_plan.Expression * response / 100);
                 // Even an amount rounded to zero by a high intensity leaves the join's clamped bows
                 // piled on the bar line, so the re-spacing still runs to keep their order and gaps.
@@ -1104,14 +1294,34 @@ namespace Mondocanto
             };
         }
 
-        private void Write(float[] interleaved, int channels, int frames, float volume)
+        private void Write(float[] interleaved, int channels, int frames, float volume, long start)
         {
             bool hall = _plan.Sound == Sound.Rich || _plan.Sound == Sound.Sampled;
             if (hall && _reverb == null) _reverb = new HallReverb(_plan.SampleRate);
+            if (!_hasBrightness)
+            {
+                // The page: the shipped bus, unchanged so a render with no reactive input is
+                // byte-identical.
+                for (int i = 0; i < frames; i++)
+                {
+                    double bus = hall ? _reverb!.Process(_mono[i]) : _mono[i];
+                    float sample = (float)Math.Tanh(bus) * volume;
+                    int at = i * channels;
+                    for (int c = 0; c < channels; c++) interleaved[at + c] = sample;
+                }
+                return;
+            }
+            // A spectral tilt on the bus: lean toward the upper partials (brighter) or the
+            // fundamental (darker) without a volume fader. The one-pole low-pass state carries
+            // across buffers, so the tilt is the same however the host chunks its mix.
+            double alpha = 1.0 - Math.Exp(-2.0 * Math.PI * HouseStyle.BrightnessHingeHz / _plan.SampleRate);
             for (int i = 0; i < frames; i++)
             {
                 double bus = hall ? _reverb!.Process(_mono[i]) : _mono[i];
-                float sample = (float)Math.Tanh(bus) * volume;
+                double k = (BrightnessAt(start + i) - 1000) / 1000.0;
+                _tiltLow += alpha * (bus - _tiltLow);
+                double tilted = bus + k * (bus - _tiltLow);
+                float sample = (float)Math.Tanh(tilted) * volume;
                 int at = i * channels;
                 for (int c = 0; c < channels; c++) interleaved[at + c] = sample;
             }

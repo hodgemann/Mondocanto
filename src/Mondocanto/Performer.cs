@@ -52,6 +52,40 @@ namespace Mondocanto
         public HouseGestures Gestures = HouseGestures.All;
         /// <summary>Which sound renders the notes. House is the shipped default; Rich is the opt-in richer tone. Part of the determinism key.</summary>
         public Sound Sound = Sound.House;
+        /// <summary>
+        /// A global tempo scale in parts per thousand of the written tempo and its marks. 1000 is
+        /// the page; 500 is half speed, 2000 twice as fast. A reactive input the host may change
+        /// while playing; the conductor lands it on a bar line. Part of the determinism key.
+        /// </summary>
+        public int TempoPerMille = 1000;
+        /// <summary>
+        /// A global register shift in semitones applied to every note. 0 is the page; negative is
+        /// darker and heavier, positive brighter and higher. A reactive input the host may change
+        /// while playing; the conductor lands it on a bar line and a note already ringing keeps its
+        /// pitch until it releases. A transposed pitch is held to the MIDI range 0–127 the
+        /// instruments can sound. Part of the determinism key.
+        /// </summary>
+        public int RegisterSemitones;
+        /// <summary>
+        /// A global articulation scale in parts per thousand of the sounding note length. 1000 is
+        /// the page; below 1000 detaches the notes (shorter, more agitated), above 1000 flows them
+        /// into one another (longer, more legato). A reactive input the host may change while
+        /// playing; the conductor lands it on a bar line. Part of the determinism key.
+        /// </summary>
+        public int ArticulationPerMille = 1000;
+        /// <summary>
+        /// A global tone-brightness tilt in parts per thousand. 1000 is the page; above 1000 leans
+        /// the tone toward its upper partials (brighter, edgier), below 1000 toward the fundamental
+        /// (darker, warmer). It shapes the spectrum, not the loudness. The conductor applies it as a
+        /// smooth tilt on the mix bus, on every sound. Part of the determinism key.
+        /// </summary>
+        public int BrightnessPerMille = 1000;
+        // A transient one-bar tempo ramp the conductor sets for a single bar-line re-reading so a
+        // speed change eases in rather than jumping. TempoRampFrom 0 means no ramp: the scale is
+        // TempoPerMille at every tick. Not part of the plan a host reads or copies.
+        internal int TempoRampFrom;
+        internal long TempoRampStart;
+        internal long TempoRampEnd;
 
         public PerformancePlan(int seed, int intensityLevel, int expression, int sampleRate)
         {
@@ -145,6 +179,8 @@ namespace Mondocanto
             if (plan == null) { issues.Add("music.plan: missing plan"); return false; }
             if (plan.SampleRate <= 0) issues.Add("music.rate: sample rate must be a positive number of samples per second");
             if (plan.Expression < 0) issues.Add("music.expression: expression must be zero or positive");
+            if (plan.TempoPerMille <= 0) issues.Add("music.tempo: the tempo scale must be a positive number of parts per thousand");
+            if (plan.ArticulationPerMille <= 0) issues.Add("music.articulation: the articulation scale must be a positive number of parts per thousand");
             if (string.IsNullOrWhiteSpace(score.Id)) issues.Add("music.score: an id is required");
             if (score.Divisions <= 0) issues.Add("music.score: divisions (ticks per quarter) must be positive");
             if (score.BeatsPerBar <= 0) issues.Add("music.score: beats per bar must be positive");
@@ -247,11 +283,14 @@ namespace Mondocanto
             {
                 ScoreNote note = notes[i];
                 if (voices[note.Voice].EnterAtLevel > plan.IntensityLevel) continue;
+                int pitch = note.Pitch + plan.RegisterSemitones;
+                if (pitch < 0) pitch = 0;
+                else if (pitch > 127) pitch = 127;
                 work.Add(new Work
                 {
                     Index = i,
                     Voice = note.Voice,
-                    Pitch = note.Pitch,
+                    Pitch = pitch,
                     Velocity = note.Velocity,
                     Start = note.Start,
                     Duration = note.Duration,
@@ -274,6 +313,8 @@ namespace Mondocanto
                 long duration = note.Duration;
                 if (notes[note.Index].Articulation == Articulation.Staccato)
                     duration = Math.Max(1, duration / 2);
+                if (plan.ArticulationPerMille != 1000)
+                    duration = Math.Max(1, (long)((System.Numerics.BigInteger)duration * plan.ArticulationPerMille / 1000L));
                 int dynamic = DynamicAt(phrases, note.Start);
                 long velocity = (long)note.Velocity * dynamic / 1000L;
                 if (notes[note.Index].Articulation == Articulation.Accent) velocity = velocity * 115L / 100L;
@@ -371,18 +412,37 @@ namespace Mondocanto
                     long stretch = (plan.Gestures & HouseGestures.Rubato) != 0
                         ? StretchAt(phrases, gain, response, plan.Expression, tick) : 1000;
                     int tempo = TempoPerMilleAt(tempos, tick);
+                    int scale = TempoScaleAt(plan, tick);
                     long numer;
-                    if (tempo == 1000)
+                    if (scale == 1000)
                     {
-                        numer = checked((long)plan.SampleRate * 60L * stretch);
+                        // The page: the shipped arithmetic, unchanged so a render with no reactive
+                        // input is byte-identical.
+                        if (tempo == 1000)
+                        {
+                            numer = checked((long)plan.SampleRate * 60L * stretch);
+                        }
+                        else
+                        {
+                            // Divide the wide product, never the per-mille stretch: dividing stretch
+                            // first would drop up to a thousandth of a tick every tick. What remains
+                            // is a truncation below 1 / (bpm * divisions * 1000) samples per tick,
+                            // deterministic and in the same direction every time.
+                            System.Numerics.BigInteger wide = (System.Numerics.BigInteger)plan.SampleRate * 60L * stretch * 1000L / tempo;
+                            if (wide > long.MaxValue)
+                            {
+                                issues.Add("music.tempo: the tempo map does not fit in 64-bit sample time");
+                                return new Realization();
+                            }
+                            numer = (long)wide;
+                        }
                     }
                     else
                     {
-                        // Divide the wide product, never the per-mille stretch: dividing stretch
-                        // first would drop up to a thousandth of a tick every tick. What remains
-                        // is a truncation below 1 / (bpm * divisions * 1000) samples per tick,
-                        // deterministic and in the same direction every time.
-                        System.Numerics.BigInteger wide = (System.Numerics.BigInteger)plan.SampleRate * 60L * stretch * 1000L / tempo;
+                        // The global tempo scale multiplies the written tempo and its marks. Widen
+                        // before dividing so the scale costs no per-tick truncation of its own.
+                        System.Numerics.BigInteger wide = (System.Numerics.BigInteger)plan.SampleRate * 60L * stretch * 1000000L
+                            / ((System.Numerics.BigInteger)tempo * scale);
                         if (wide > long.MaxValue)
                         {
                             issues.Add("music.tempo: the tempo map does not fit in 64-bit sample time");
@@ -901,6 +961,28 @@ namespace Mondocanto
         internal static int TempoPerMilleAt(TempoMark[] tempos, long tick)
         {
             return TempoPerMilleOf(tempos, FindWinningTempo(tempos, tick), tick);
+        }
+
+        /// <summary>
+        /// The global tempo scale at a tick. With no ramp it is <see cref="PerformancePlan.TempoPerMille"/>
+        /// everywhere. During a conductor's one-bar ramp it holds the old scale before the landing
+        /// bar, eases from old to new across that bar, and settles at the new scale after it, so a
+        /// speed change accelerates or ritards rather than jumping.
+        /// </summary>
+        private static int TempoScaleAt(PerformancePlan plan, long tick)
+        {
+            if (plan.TempoRampFrom > 0)
+            {
+                if (tick < plan.TempoRampStart) return plan.TempoRampFrom;
+                if (tick < plan.TempoRampEnd)
+                {
+                    long span = plan.TempoRampEnd - plan.TempoRampStart;
+                    if (span < 1) span = 1;
+                    long value = plan.TempoRampFrom + ((long)plan.TempoPerMille - plan.TempoRampFrom) * (tick - plan.TempoRampStart) / span;
+                    return value < 1 ? 1 : (int)value;
+                }
+            }
+            return plan.TempoPerMille;
         }
 
         /// <summary>The tempo at <paramref name="tick"/> under the mark that wins there (-1 for none).</summary>

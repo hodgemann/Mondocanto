@@ -173,6 +173,19 @@ namespace Mondocanto
         public const float VoiceGain = 0.25f;
 
         /// <summary>
+        /// The hinge frequency of the brightness tilt, in hertz: the tilt leans the spectrum above
+        /// this toward the upper partials (brighter) or below it toward the fundamental (darker).
+        /// A house guideline for the tone color, not a limit on the input.
+        /// </summary>
+        public const int BrightnessHingeHz = 2500;
+
+        /// <summary>
+        /// How long a brightness change eases on the mix bus, in milliseconds, so a tone-color
+        /// shift glides rather than stepping. A house guideline.
+        /// </summary>
+        public const int BrightnessRampMs = 250;
+
+        /// <summary>
         /// Higher intensity plays more in time. The multiplier on rubato and chord roll is
         /// 1000 / (1000 + 180 × level) for level &gt; 0, in parts per thousand. Level 0 leaves the reading alone.
         /// </summary>
