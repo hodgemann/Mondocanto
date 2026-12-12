@@ -3,7 +3,7 @@
 # The samples keep their own licences (see listening/SAMPLES.md); the repo code stays Apache-2.0.
 #
 # Prerequisites: git, ffmpeg, and a BitTorrent client (aria2c or transmission-cli) for the piano.
-# Nothing here overwrites an existing file; re-running is safe and skips what is already present.
+# Everything is written under samples/; re-running is safe and skips what is already present.
 #
 # Sources:
 #   Piano    — Ivy Audio "Piano in 162" (Steinway B; free for personal and commercial use).

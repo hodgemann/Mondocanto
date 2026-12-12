@@ -1,4 +1,4 @@
-# Mondocanto 0.21.1
+# Mondocanto 0.21.2
 
 One performer for a written score.
 
@@ -558,8 +558,8 @@ Rich is deterministic: the same seed, score, expression, intensity, sample rate,
 sound and reactive-input trajectory always produce the same samples, independent of the buffer
 size a host mixes in. The noise
 and unison are pure functions of each note's identity and age, and `rich` is part of the
-determinism key. The house sound stays byte-identical to the shipped references; rich renders to a
-new file and never re-baselines the house listening pieces. The four timbres and the score-reading
+determinism key. The house sound is unchanged by it: house renders stay byte-identical to the previous release, and rich
+never changes how the house pieces sound. The four timbres and the score-reading
 seam are unchanged — rich is a rendering style over the same instruments, not new ones.
 
 ### Sampled
@@ -614,7 +614,7 @@ sampled export mixes the same two-second tail (which also carries the piano's da
 Sampled is deterministic: the same seed, score, expression, intensity, sample rate, gesture set,
 sound, reactive-input trajectory **and sample library** always produce the same samples, independent
 of the buffer size a host mixes in. Round-robin and layer choice are pure functions of the note's identity, never of playback
-history. The house sound stays byte-identical to the shipped references. The engine decodes WAV and
+history. The house sound is unchanged: house renders stay byte-identical. The engine decodes WAV and
 reads the sample maps itself (a minimal SFZ reader and filename scanning) — no audio library is
 linked, and the library still targets netstandard2.1 with System.* only.
 
@@ -649,7 +649,7 @@ pitched percussion as bell, harp/piano as piano; unpitched percussion is skipped
 documents); the technique notices print as for the house pieces.
 Sources, editions, typesetters and per-file licences are in [`listening/REPERTOIRE.md`](listening/REPERTOIRE.md).
 The compositions are public domain; the score files keep their own licences (a few are CC BY-SA,
-credited there). The shipped Lantern references and the Ode-to-Joy page are unchanged.
+credited there). The Lantern pieces and the Ode-to-Joy page sound as before.
 
 ## Install
 

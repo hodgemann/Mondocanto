@@ -16,7 +16,9 @@ The Mondocanto code stays Apache-2.0; these data files keep their own licences.
 - **Apache-2.0** — the bar-by-bar transcriptions made for this repository from a public-domain
   source (the four Holst engravings below); they carry the repo's licence.
 
-No recordings are used anywhere; every sound is synthesised from the notation.
+The score files hold notation only, no recordings. The default `house` and opt-in `rich` sounds are
+synthesised from the notation; only the opt-in `sampled` sound plays recorded samples, which are
+fetched separately and never shipped here (see [SAMPLES.md](SAMPLES.md)).
 
 ## Piano / solo
 
@@ -75,5 +77,5 @@ verified against the score; OMR/glyph rhythm errors were corrected so every bar 
 choir parts map to Strings (GM 52). As with any score, the reader skips unpitched percussion notes (a
 documented reading limit), so unpitched triangle / tambourine / cymbal / bass-drum hits are not sounded;
 pitched percussion (timpani, glockenspiel, xylophone, tubular bells, celesta) plays as bell. Some
-harp/celesta bars in Uranus and Neptune carry documented transcription uncertainty (see the project
-to-do); the openings, structure, meter and tempo of every movement match the score.
+harp/celesta bars in Uranus and Neptune carry some transcription uncertainty; the openings, structure,
+meter and tempo of every movement match the score.

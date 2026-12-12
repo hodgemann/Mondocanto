@@ -63,7 +63,7 @@ Not fetched by default; the loader falls back to these if `piano162/` is absent:
 
 ## Rights summary
 
-The composition recordings above are either CC0 (public domain) or free for personal and commercial
+The sample recordings above are either CC0 (public domain) or free for personal and commercial
 use (Piano in 162). They are fetched from their official sources and are **not redistributed** in
 this repository. Each sample set keeps its own licence; the Mondocanto engine code remains
 Apache-2.0.
