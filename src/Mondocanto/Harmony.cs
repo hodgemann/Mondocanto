@@ -131,6 +131,18 @@ namespace Mondocanto
             return ordered.ToArray();
         }
 
+        /// <summary>
+        /// The semitone interval of the chord's fifth (degree 5) after the degree edits, or null when
+        /// the chord has no fifth. A suspension keeps its fifth (so it is not the suspended tone at
+        /// chord-tone index 2); the Italian sixth and Tristan chord have no degree 5.
+        /// </summary>
+        public static int? FifthInterval(string kind, IReadOnlyList<MusicXmlDegree> degrees)
+        {
+            Dictionary<int, int>? tones = Tones(kind, degrees);
+            if (tones != null && tones.TryGetValue(5, out int alter)) return DegreeSemitone(5) + alter;
+            return null;
+        }
+
         // The kind's degrees after the edits, or null when no chord remains. Subtractions apply
         // first, then alterations, then additions, so an addition is not undone by a later
         // subtraction and an added degree replaces any the kind already had.

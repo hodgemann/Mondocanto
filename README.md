@@ -1,4 +1,4 @@
-# Mondocanto 0.22.0
+# Mondocanto 0.23.0
 
 One performer for a written score.
 
@@ -260,13 +260,25 @@ What MusicXML reads as — the notation MIDI cannot carry:
   `<function>` is reported, never dropped silently. The accompaniment is one voice below the
   melody's priority, so the tune still leads, and the performer's roll, voicing, hands and breath
   take it as any voice. Its instrument follows the harmony part's `<midi-instrument>`; piano without
-  one. The character adapts to the score: at a quarter-note tempo of 100 bpm or more it comps — bass
-  in octave 2 on the downbeat (and the half-bar of an even meter of four or more quarters), the chord
-  in octave 3 on the other beats, eighth-length strikes at velocity 80 (bass) and 75 (chord); slower,
-  it holds sustained block chords at velocity 80. A symbol shorter than two beats is one block at any
-  tempo. The bass is the written `<bass>`, else the inversion tone (counting chord tones, not sorted
-  intervals), else the root; the Neapolitan sixth sounds in first inversion unless the notation writes
-  its own bass or inversion. When a part already writes
+  one. The character adapts to the written tempo and meter, played like a real accompanist rather than
+  a mechanical oom-pah. At a quarter-note tempo of 100 bpm or more it comps, in a style the meter
+  chooses: a **waltz** in a triple meter (bass in octave 2 on beat 1, the chord in octave 3 on beats 2
+  and 3), **stride** in a duple or quadruple meter (bass on the strong beats, the chord on the weak),
+  and **pop comping** in a fast quadruple meter (160 bpm or more: bass on the strong beats, the chord
+  pushed onto every offbeat eighth). Slower it breathes as an **arpeggiated ballad** (60–99 bpm: bass
+  on the downbeat, one chord tone per beat after it, cycling), or holds **sustained** block chords
+  below 60. Comping strikes are an eighth long. A symbol shorter than two quarters is one block at any
+  tempo. The meter is the reader's quarters-per-bar, so a compound meter reads in its quarters (6/8 as
+  three, 12/8 as six). The upper chord is voice-led — each symbol takes the inversion that moves least
+  from the previous chord, so the harmony connects instead of jumping in root position. A written
+  `<bass>` or `<inversion>` is the page and wins; otherwise the least-motion inversion sets the bass
+  too (the Neapolitan sixth still defaults to first inversion). The bass is active: a chromatic
+  approach note leads into the next chord's root on the last eighth of a span, and a span of four
+  quarters or more walks its strong beats between the root and the fifth. A pedal window per symbol
+  (piano only) lets the harmony ring through its span and lift at the change. The velocities carry the
+  weight of the meter and the bass/chord roles — bass 80, chord 75, times 1100‰ on a downbeat, 1050‰
+  on the half-bar of an even meter of four or more quarters, 950‰ between the beats — and the
+  performer's phrasing breathes over the voice at expression > 0. When a part already writes
   chords, the harmony is realized by those written notes and no accompaniment is generated over them
   (reported, not doubled). A notice names how many symbols were read and the character chosen. The
   MIDI reader is unchanged — abc2midi's chord track already carries the harmony.

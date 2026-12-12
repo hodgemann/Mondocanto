@@ -139,33 +139,41 @@ public class HarmonyReaderTests
         Assert.That(acc.Timbre, Is.EqualTo(Timbre.Piano));
         Assert.That(acc.Priority, Is.LessThan(0), "the accompaniment sits below the melody so the tune leads");
         List<ScoreNote> n = NotesOf(score, acc);
-        // D bar [0,8): bass D2(38) on beat 1 (tick 0), triad D3 F#3 A3 (50,54,57) on beat 2 (tick 4).
+        // D bar [0,8): bass D2(38) on beat 1 (tick 0) at the downbeat weight 80*1100/1000=88,
+        // triad D3 F#3 A3 (50,54,57) on beat 2 (tick 4) at the on-beat chord weight 75.
         Assert.That(n[0].Pitch, Is.EqualTo(38));
         Assert.That(n[0].Start, Is.EqualTo(0));
-        Assert.That(n[0].Velocity, Is.EqualTo(80));
+        Assert.That(n[0].Velocity, Is.EqualTo(88), "the downbeat carries the metric weight");
         Assert.That(n[0].Duration, Is.EqualTo(2), "an eighth-length strike");
         Assert.That(n.Skip(1).Take(3).Select(x => x.Pitch), Is.EqualTo(new[] { 50, 54, 57 }));
         Assert.That(n[1].Start, Is.EqualTo(4));
         Assert.That(n[1].Velocity, Is.EqualTo(75));
-        // G bar [8,16): bass G2(43) at 8, triad G3 B3 D4 (55,59,62) at 12.
-        Assert.That(n[4].Pitch, Is.EqualTo(43));
-        Assert.That(n[4].Start, Is.EqualTo(8));
-        Assert.That(n.Skip(5).Take(3).Select(x => x.Pitch), Is.EqualTo(new[] { 55, 59, 62 }));
-        Assert.That(issues.Any(i => i.Contains("comping accompaniment")), Is.True);
+        // An active bass: a chromatic approach into the next root on the last eighth (tick 6).
+        Assert.That(n.Any(x => x.Start == 6 && x.Pitch == 37), Is.True, "C#2 approaches the next bass D2");
+        // G is voice-led to least motion from D: G/D (bass D2=38, upper D3 G3 B3 = 50,55,59).
+        Assert.That(n.Any(x => x.Start == 8 && x.Pitch == 38), Is.True, "the G bass is voice-led to D2");
+        Assert.That(n.Where(x => x.Start == 12).Select(x => x.Pitch), Is.EqualTo(new[] { 50, 55, 59 }));
+        // A pedal window per symbol, on the harmony voice.
+        int idx = Array.IndexOf(score.Voices, acc);
+        Assert.That(score.Pedals.Count(p => p.Voice == idx), Is.EqualTo(2), "one pedal window per chord span");
+        Assert.That(issues.Any(i => i.Contains("stride accompaniment")), Is.True);
     }
 
     [Test]
     public void Slow_Lead_Sheet_Holds_Sustained_Blocks()
     {
         var issues = new List<string>();
-        Score score = Read(LeadSheet(60, Harmony("D", "major"), Harmony("G", "major")), issues);
+        // Below the sustained threshold (60) a slow score holds blocks rather than arpeggiating.
+        Score score = Read(LeadSheet(50, Harmony("D", "major"), Harmony("G", "major")), issues);
         List<ScoreNote> n = NotesOf(score, Accompaniment(score));
-        // D bar: bass + triad held the whole span [0,8).
+        // D bar: bass + triad held the whole span [0,8), the downbeat weight on both roles.
         Assert.That(n.Count, Is.EqualTo(8), "two block chords of four notes");
         Assert.That(n[0].Pitch, Is.EqualTo(38));
         Assert.That(n[0].Duration, Is.EqualTo(8));
         Assert.That(n.Take(4).Select(x => x.Pitch), Is.EqualTo(new[] { 38, 50, 54, 57 }));
-        Assert.That(n.Take(4).All(x => x.Start == 0 && x.Velocity == 80), Is.True);
+        Assert.That(n.Take(4).All(x => x.Start == 0), Is.True);
+        Assert.That(n[0].Velocity, Is.EqualTo(88), "bass downbeat weight 80*1100/1000");
+        Assert.That(n[1].Velocity, Is.EqualTo(82), "chord downbeat weight 75*1100/1000");
         Assert.That(issues.Any(i => i.Contains("sustained accompaniment")), Is.True);
     }
 
@@ -173,7 +181,7 @@ public class HarmonyReaderTests
     public void Minor_Kind_Voices_The_Minor_Triad()
     {
         var issues = new List<string>();
-        Score score = Read(LeadSheet(60, Harmony("B", "minor"), Harmony("B", "minor")), issues);
+        Score score = Read(LeadSheet(50, Harmony("B", "minor"), Harmony("B", "minor")), issues);
         List<ScoreNote> n = NotesOf(score, Accompaniment(score));
         // Bm: bass B2(47), triad B3 D4 F#4 (59,62,66).
         Assert.That(n.Take(4).Select(x => x.Pitch), Is.EqualTo(new[] { 47, 59, 62, 66 }));
@@ -228,7 +236,7 @@ public class HarmonyReaderTests
     {
         var issues = new List<string>();
         string bass = "<bass><bass-step>F</bass-step></bass>";
-        Score score = Read(LeadSheet(60, Harmony("D", "major", bass), Harmony("D", "major", bass)), issues);
+        Score score = Read(LeadSheet(50, Harmony("D", "major", bass), Harmony("D", "major", bass)), issues);
         List<ScoreNote> n = NotesOf(score, Accompaniment(score));
         Assert.That(n[0].Pitch, Is.EqualTo(41), "bass F2 (36+5) under the D major triad");
         Assert.That(n.Skip(1).Take(3).Select(x => x.Pitch), Is.EqualTo(new[] { 50, 54, 57 }));
@@ -239,7 +247,7 @@ public class HarmonyReaderTests
     {
         var issues = new List<string>();
         string flat = "<harmony><root><root-step>B</root-step><root-alter>-1</root-alter></root><kind>major</kind></harmony>";
-        Score score = Read(LeadSheet(60, flat, flat), issues);
+        Score score = Read(LeadSheet(50, flat, flat), issues);
         List<ScoreNote> n = NotesOf(score, Accompaniment(score));
         // Bb major: bass Bb2 (46), triad Bb3 D4 F4 (58,62,65).
         Assert.That(n.Take(4).Select(x => x.Pitch), Is.EqualTo(new[] { 46, 58, 62, 65 }));
@@ -349,5 +357,253 @@ public class HarmonyReaderTests
         Assert.That(n.Count, Is.EqualTo(8));
         Assert.That(n[0].Duration, Is.EqualTo(4));
         Assert.That(n.Take(4).Select(x => x.Pitch), Is.EqualTo(new[] { 38, 50, 54, 57 }));
+    }
+
+    // A lead sheet of one-bar measures in the given meter, each carrying one harmony over a held
+    // melody note, so the accompaniment is generated (the melody writes no chords of its own).
+    private static string Sheet(int tempo, int beats, int beatType, int div, params string[] harmonies)
+    {
+        long barDur = (long)div * beats * 4 / beatType;
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < harmonies.Length; i++)
+        {
+            string attrs = i == 0 ? MusicXmlText.Attrs(div, beats, beatType) + MusicXmlText.SoundTempo(tempo) : "";
+            sb.Append("<measure number=\"" + (i + 1) + "\">" + attrs + harmonies[i] + MusicXmlText.Note("C", 4, barDur) + "</measure>");
+        }
+        return MusicXmlText.Score(MusicXmlText.ScorePart("P1", "Melody"), MusicXmlText.Part("P1", sb.ToString()));
+    }
+
+    [Test]
+    public void A_Triple_Meter_Comps_A_Waltz()
+    {
+        var issues = new List<string>();
+        Score score = Read(Sheet(120, 3, 4, 4, Harmony("D", "major"), Harmony("G", "major")), issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        // D bar [0,12): bass on beat 1 only, the chord on beats 2 and 3.
+        Assert.That(n.Count(x => x.Start == 0 && x.Pitch == 38), Is.EqualTo(1), "bass D2 on beat 1");
+        Assert.That(n.Where(x => x.Start == 4).Select(x => x.Pitch), Is.EqualTo(new[] { 50, 54, 57 }), "chord on beat 2");
+        Assert.That(n.Where(x => x.Start == 8).Select(x => x.Pitch), Is.EqualTo(new[] { 50, 54, 57 }), "chord on beat 3");
+        Assert.That(n.Any(x => x.Start == 4 && x.Pitch == 38), Is.False, "no bass on beat 2 in a waltz");
+        Assert.That(issues.Any(i => i.Contains("waltz accompaniment")), Is.True);
+    }
+
+    [Test]
+    public void A_Fast_Quadruple_Meter_Comps_Pop_On_The_Offbeats()
+    {
+        var issues = new List<string>();
+        Score score = Read(Sheet(170, 4, 4, 4, Harmony("D", "major")), issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        // Bass on the strong beats (1 and 3), the chord pushed onto every offbeat eighth.
+        Assert.That(n.Where(x => x.Start == 2).Select(x => x.Pitch), Is.EqualTo(new[] { 50, 54, 57 }), "chord on the 'and' of 1");
+        Assert.That(n.Where(x => x.Start == 6).Select(x => x.Pitch), Is.EqualTo(new[] { 50, 54, 57 }), "chord on the 'and' of 2");
+        Assert.That(n.Where(x => x.Start == 10).Select(x => x.Pitch), Is.EqualTo(new[] { 50, 54, 57 }), "chord on the 'and' of 3");
+        Assert.That(n.Where(x => x.Start == 14).Select(x => x.Pitch), Is.EqualTo(new[] { 50, 54, 57 }), "chord on the 'and' of 4");
+        Assert.That(n.Any(x => x.Start == 4 && x.Pitch == 50), Is.False, "no chord on the beat in pop comping");
+        Assert.That(issues.Any(i => i.Contains("pop comping accompaniment")), Is.True);
+    }
+
+    [Test]
+    public void A_Slow_Score_Arpeggiates_One_Tone_Per_Beat()
+    {
+        var issues = new List<string>();
+        Score score = Read(Sheet(70, 4, 4, 4, Harmony("D", "major")), issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        // Bass on the downbeat, then one voice-led chord tone per beat (not a full block).
+        Assert.That(n.Any(x => x.Start == 0 && x.Pitch == 38), Is.True, "bass D2 on beat 1");
+        Assert.That(n.Where(x => x.Start == 4).Select(x => x.Pitch), Is.EqualTo(new[] { 50 }), "one tone on beat 2");
+        Assert.That(n.Where(x => x.Start == 8).Select(x => x.Pitch), Is.EqualTo(new[] { 54 }), "one tone on beat 3");
+        Assert.That(n.Where(x => x.Start == 12).Select(x => x.Pitch), Is.EqualTo(new[] { 57 }), "one tone on beat 4");
+        Assert.That(issues.Any(i => i.Contains("arpeggiated ballad accompaniment")), Is.True);
+    }
+
+    [Test]
+    public void Voice_Leading_Picks_The_Least_Motion_Inversion()
+    {
+        var issues = new List<string>();
+        // D -> A: the A chord moves least in first inversion (C# in the bass), not root position.
+        Score score = Read(Sheet(120, 4, 4, 4, Harmony("D", "major"), Harmony("A", "major")), issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        Assert.That(n.Any(x => x.Start == 16 && x.Pitch == 37), Is.True, "A bass is C#2 (first inversion), least motion from D");
+        Assert.That(n.Any(x => x.Start == 16 && x.Pitch == 45), Is.False, "not the root A2");
+        // The upper structure D3 F#3 A3 (50,54,57) moves to C#3 E3 A3 (49,52,57).
+        Assert.That(n.Where(x => x.Start == 20).Select(x => x.Pitch), Is.EqualTo(new[] { 49, 52, 57 }));
+    }
+
+    [Test]
+    public void A_Written_Bass_Wins_Over_Voice_Leading()
+    {
+        var issues = new List<string>();
+        string aRoot = Harmony("A", "major", "<bass><bass-step>A</bass-step></bass>");
+        Score score = Read(Sheet(120, 4, 4, 4, Harmony("D", "major"), aRoot), issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        // Voice leading would invert A to C#, but the written root bass A2 is the page and wins.
+        Assert.That(n.Any(x => x.Start == 16 && x.Pitch == 45), Is.True, "written bass A2 kept");
+        Assert.That(n.Any(x => x.Start == 16 && x.Pitch == 37), Is.False, "voice leading does not override the written bass");
+    }
+
+    [Test]
+    public void A_Long_Span_Walks_Its_Bass()
+    {
+        // One D symbol over two 4/4 bars: the bass walks root, fifth, root, fifth on the strong beats.
+        string m1 = MusicXmlText.Attrs(4, 4, 4) + MusicXmlText.SoundTempo(120) + Harmony("D", "major") + MusicXmlText.Note("C", 4, 16);
+        string m2 = MusicXmlText.Note("C", 4, 16);
+        string xml = MusicXmlText.Score(MusicXmlText.ScorePart("P1", "Melody"),
+            MusicXmlText.Part("P1", "<measure number=\"1\">" + m1 + "</measure><measure number=\"2\">" + m2 + "</measure>"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        Assert.That(n.Any(x => x.Start == 0 && x.Pitch == 38), Is.True, "root D2 on beat 1");
+        Assert.That(n.Any(x => x.Start == 8 && x.Pitch == 45), Is.True, "fifth A2 on the half-bar (walking)");
+        Assert.That(n.Any(x => x.Start == 16 && x.Pitch == 38), Is.True, "root D2 on the next downbeat");
+        Assert.That(n.Any(x => x.Start == 24 && x.Pitch == 45), Is.True, "fifth A2 again");
+    }
+
+    [Test]
+    public void The_Last_Chord_Has_No_Approach()
+    {
+        var issues = new List<string>();
+        Score score = Read(Sheet(120, 2, 4, 4, Harmony("D", "major")), issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        // A single symbol: bass on 1, chord on 2, no approach into a next chord that does not exist.
+        Assert.That(n.Count, Is.EqualTo(4), "bass + triad, no approach note");
+        Assert.That(n.Any(x => x.Start == 6), Is.False, "no approach on the last eighth");
+    }
+
+    [Test]
+    public void Pedal_Windows_Span_Each_Chord_And_Lift_At_The_Change()
+    {
+        var issues = new List<string>();
+        Score score = Read(Sheet(120, 2, 4, 4, Harmony("D", "major"), Harmony("G", "major")), issues);
+        Voice acc = Accompaniment(score);
+        int idx = Array.IndexOf(score.Voices, acc);
+        PedalMark[] p = score.Pedals.Where(x => x.Voice == idx).OrderBy(x => x.Start).ToArray();
+        Assert.That(p.Length, Is.EqualTo(2), "one window per symbol");
+        Assert.That(p[0].Start, Is.EqualTo(1), "opens one tick in so a release on the change stays dry");
+        Assert.That(p[0].End, Is.EqualTo(8), "lifts at the next symbol");
+        Assert.That(p[1].Start, Is.EqualTo(9));
+        Assert.That(p[1].End, Is.EqualTo(16));
+    }
+
+    [Test]
+    public void A_Non_Piano_Harmony_Takes_No_Pedal()
+    {
+        // Program 49 (1-based) = GM 48 = strings ensemble: a sustained timbre needs no pedal.
+        string m1 = MusicXmlText.Attrs(4, 2, 4) + MusicXmlText.SoundTempo(120) + Harmony("D", "major") + MusicXmlText.Note("C", 4, 8);
+        string m2 = Harmony("G", "major") + MusicXmlText.Note("D", 4, 8);
+        string xml = MusicXmlText.Score(MusicXmlText.ScorePart("P1", "Melody", 49),
+            MusicXmlText.Part("P1", "<measure number=\"1\">" + m1 + "</measure><measure number=\"2\">" + m2 + "</measure>"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        Voice acc = Accompaniment(score);
+        Assert.That(acc.Timbre, Is.EqualTo(Timbre.Strings));
+        Assert.That(score.Pedals.Length, Is.EqualTo(0), "no pedal on a non-piano harmony");
+    }
+
+    [Test]
+    public void The_Metric_Weight_Falls_On_The_Downbeat_And_Half_Bar()
+    {
+        var issues = new List<string>();
+        Score score = Read(Sheet(120, 4, 4, 4, Harmony("D", "major")), issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        // Stride in 4/4: bass on 1 (downbeat 88) and 3 (half-bar 84, walking fifth), chord on 2 and 4 (75).
+        Assert.That(n.First(x => x.Start == 0 && x.Pitch == 38).Velocity, Is.EqualTo(88), "downbeat bass 80*1100/1000");
+        Assert.That(n.First(x => x.Start == 8).Velocity, Is.EqualTo(84), "half-bar bass 80*1050/1000");
+        Assert.That(n.First(x => x.Start == 4 && x.Pitch == 50).Velocity, Is.EqualTo(75), "on-beat chord as written");
+    }
+
+    [Test]
+    public void The_Living_Reading_Is_Deterministic()
+    {
+        string xml = Sheet(120, 4, 4, 4, Harmony("D", "major"), Harmony("A", "major"), Harmony("B", "minor"), Harmony("G", "major"));
+        var a = new List<string>();
+        var b = new List<string>();
+        Score sa = Read(xml, a);
+        Score sb = Read(xml, b);
+        Assert.That(sa.Notes.Select(x => (x.Voice, x.Pitch, x.Start, x.Duration, x.Velocity)),
+            Is.EqualTo(sb.Notes.Select(x => (x.Voice, x.Pitch, x.Start, x.Duration, x.Velocity))));
+        Assert.That(sa.Pedals.Select(x => (x.Start, x.End, x.Voice)), Is.EqualTo(sb.Pedals.Select(x => (x.Start, x.End, x.Voice))));
+    }
+
+    // --- Grok review findings (each reproduced here before its fix) ---
+
+    [Test]
+    public void The_Pedal_Does_Not_Latch_The_Change_Into_The_Next_Chord()
+    {
+        var issues = new List<string>();
+        Score score = Read(Sheet(120, 4, 4, 4, Harmony("D", "major"), Harmony("G", "major")), issues);
+        Voice acc = Accompaniment(score);
+        int idx = Array.IndexOf(score.Voices, acc);
+        // No pedal window may cover the change tick (16): a release exactly on the change stays dry.
+        Assert.That(score.Pedals.All(p => !(p.Start <= 16 && 16 < p.End)), Is.True, "the change tick is in no pedal window");
+        // The approach (C#2 at tick 14) must stop at the change, not ring under the G chord.
+        var plan = new PerformancePlan(1, 0, 0, 48000);
+        var ri = new List<string>();
+        Realization r = Performer.Realize(score, plan, ri);
+        RealizedNote approach = r.Notes.First(x => x.Tick == 14 && x.Pitch == 37);
+        RealizedNote gBass = r.Notes.First(x => x.Tick == 16 && x.Voice == idx && x.Pitch == 38);
+        Assert.That(approach.EndSample, Is.LessThanOrEqualTo(gBass.StartSample), "the approach does not ring into the next chord");
+    }
+
+    [Test]
+    public void A_Ninth_Chord_Voices_Ascending_With_The_Root_In_The_Bass()
+    {
+        var issues = new List<string>();
+        // C major then C dominant-ninth, sustained so the whole chord is inspectable.
+        Score score = Read(Sheet(50, 4, 4, 4, Harmony("C", "major"), Harmony("C", "dominant-ninth")), issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        var c9 = n.Where(x => x.Start == 16).OrderBy(x => x.Pitch).Select(x => x.Pitch).ToArray();
+        // Root-position C9: bass C2 (36), upper C3 E3 G3 Bb3 D4 (48,52,55,58,62), ascending.
+        Assert.That(c9, Is.EqualTo(new[] { 36, 48, 52, 55, 58, 62 }), "ascending C9 with the root, not the 9th, in the bass");
+    }
+
+    [Test]
+    public void A_Written_Root_Position_Inversion_Locks_The_Bass()
+    {
+        var issues = new List<string>();
+        string cRoot = Harmony("C", "major", "<inversion>0</inversion>");
+        Score score = Read(Sheet(120, 4, 4, 4, Harmony("E", "major"), cRoot), issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        Assert.That(n.Any(x => x.Start == 16 && x.Pitch == 36), Is.True, "written root position keeps C2 in the bass");
+        Assert.That(n.Any(x => x.Start == 16 && x.Pitch == 40), Is.False, "voice leading does not invert a written root position");
+    }
+
+    [Test]
+    public void A_Sus_Chord_Walks_To_Its_Fifth_Not_Its_Suspension()
+    {
+        // Csus4 over two 4/4 bars: the strong beats walk C2 (36) and G2 (43), not F2 (the fourth).
+        string m1 = MusicXmlText.Attrs(4, 4, 4) + MusicXmlText.SoundTempo(120) + Harmony("C", "suspended-fourth") + MusicXmlText.Note("C", 4, 16);
+        string m2 = MusicXmlText.Note("C", 4, 16);
+        string xml = MusicXmlText.Score(MusicXmlText.ScorePart("P1", "Melody"),
+            MusicXmlText.Part("P1", "<measure number=\"1\">" + m1 + "</measure><measure number=\"2\">" + m2 + "</measure>"));
+        var issues = new List<string>();
+        Score score = Read(xml, issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        Assert.That(n.Any(x => x.Start == 0 && x.Pitch == 36), Is.True, "root C2 on beat 1");
+        Assert.That(n.Any(x => x.Start == 8 && x.Pitch == 43), Is.True, "walks to the fifth G2");
+        Assert.That(n.Any(x => x.Start == 8 && x.Pitch == 41), Is.False, "not the suspension F2");
+    }
+
+    [Test]
+    public void Motion_Pairs_Voices_In_Order_When_The_Tone_Counts_Match()
+    {
+        // B7 in third inversion (A3 B3 D#4 F#4) then G7: root position moves 4, first inversion 8.
+        // Nearest-neighbour abandons the A and scores the inversion 3, wrongly preferring it.
+        int[] prev = { 57, 59, 63, 66 };
+        int[] root = { 55, 59, 62, 65 };
+        int[] firstInv = { 59, 62, 65, 67 };
+        Assert.That(HarmonyAccompaniment.Motion(root, prev), Is.LessThan(HarmonyAccompaniment.Motion(firstInv, prev)),
+            "the root position is the smoother voice leading");
+    }
+
+    [Test]
+    public void Divisions_Of_One_Has_No_Offbeat_Grid()
+    {
+        var issues = new List<string>();
+        // 4/4 at 170 with divisions 1: an eighth equals a quarter, so pop must not push chords onto
+        // the beats themselves (colliding with the bass); it plays the on-beat pattern instead.
+        Score score = Read(Sheet(170, 4, 4, 1, Harmony("D", "major")), issues);
+        List<ScoreNote> n = NotesOf(score, Accompaniment(score));
+        Assert.That(n.Where(x => x.Start == 1).Select(x => x.Pitch), Is.EqualTo(new[] { 50, 54, 57 }), "chord on the weak beat 2");
+        Assert.That(n.Any(x => x.Start == 0 && x.Pitch == 50), Is.False, "no chord on the downbeat when there is no offbeat grid");
     }
 }

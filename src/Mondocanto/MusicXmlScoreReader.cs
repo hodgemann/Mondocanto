@@ -186,7 +186,7 @@ namespace Mondocanto
             // extend the written length into a rest-only tail, so the tempo marks are settled after
             // it and cover that tail too.
             score.Divisions = target;
-            AddHarmonyAccompaniment(parts, ordered, voices, noteList, usedIds, score, ref lengthTicks, issues);
+            AddHarmonyAccompaniment(parts, ordered, voices, noteList, pedals, usedIds, score, ref lengthTicks, issues);
 
             long soundingEnd = lengthTicks;
             foreach (PedalMark pedal in pedals)
@@ -202,23 +202,17 @@ namespace Mondocanto
             return score;
         }
 
-        // The tempo at or above which the accompaniment comps — bass and chord on the beats — rather
-        // than holding sustained block chords. A lively score articulates the harmony; a slow one
-        // blends it. The meter shapes the comping (bass on the downbeat and the half-bar of an even
-        // meter of four or more quarters, chord on the other beats).
-        private const int CompingTempoBpm = 100;
-
         /// <summary>
         /// Reads the chord symbols as an accompaniment voice when the page writes no accompaniment of
         /// its own. A part writing chords already realizes the harmony, so generating over it would
-        /// double; the written notes carry it instead. Each symbol sounds from its onset to the next
-        /// symbol (or the written end), voiced from its kind, root-alter, degrees, bass and inversion.
-        /// A kind that cannot be voiced is reported, never dropped silently. The voice sits below the
-        /// melody's priority so the tune still leads, and the performer's roll, voicing and hands take
-        /// it as any voice.
+        /// double; the written notes carry it instead. The symbols are gathered, deduped and checked
+        /// here; <see cref="HarmonyAccompaniment"/> builds the living accompaniment from them — the
+        /// style, voice leading, active bass, pedal and metric weight. A kind that cannot be voiced is
+        /// reported, never dropped silently. The voice sits below the melody's priority so the tune
+        /// still leads, and the performer's roll, voicing, hands and phrasing take it as any voice.
         /// </summary>
         private static void AddHarmonyAccompaniment(List<PartBuild> parts, List<(PartBuild Part, VoiceBuild Voice)> ordered,
-            List<Voice> voices, List<ScoreNote> noteList, HashSet<string> usedIds, Score score, ref long lengthTicks, IList<string> issues)
+            List<Voice> voices, List<ScoreNote> noteList, List<PedalMark> pedals, HashSet<string> usedIds, Score score, ref long lengthTicks, IList<string> issues)
         {
             // The written measure end across the parts, rest-only tails included: a chord past it is
             // malformed, and the last chord fills up to it rather than being cut to the last note.
@@ -264,118 +258,12 @@ namespace Mondocanto
                     }
             }
 
-            int divisions = score.Divisions;
-            int beatsPerBar = score.BeatsPerBar;
-            long barTicks = (long)divisions * beatsPerBar;
-            bool comping = score.TempoBpm >= CompingTempoBpm;
-            long eighth = Math.Max(1, divisions / 2);
-            int voiceIndex = voices.Count;
-            var generated = new List<ScoreNote>();
-            int voiced = 0;
-            long endMost = lengthTicks;
-
-            void Add(int pitch, long start, long dur, int velocity)
-            {
-                if (dur < 1) dur = 1;
-                if (pitch < 0 || pitch > 127) return;
-                generated.Add(new ScoreNote { Voice = voiceIndex, Pitch = pitch, Start = start, Duration = dur, Velocity = velocity });
-                if (start + dur > endMost) endMost = start + dur;
-            }
-
-            for (int i = 0; i < harmonies.Count; i++)
-            {
-                long start = harmonies[i].Tick;
-                long end = i + 1 < harmonies.Count ? harmonies[i + 1].Tick : measureEnd;
-                if (end <= start) end = start + divisions;
-                MusicXmlHarmonyEvent h = harmonies[i].H;
-                if (h.Function != null)
-                {
-                    issues.Add("musicxml: functional harmony '" + h.Function + "' at tick " + start + " is not voiced");
-                    continue;
-                }
-                int rootStep = HarmonyVoicing.StepSemitone(h.RootStep);
-                int[]? intervals = HarmonyVoicing.Intervals(h.Kind, h.Degrees);
-                int[]? chordTones = HarmonyVoicing.ChordTones(h.Kind, h.Degrees);
-                if (rootStep < 0 || intervals == null || chordTones == null)
-                {
-                    if (rootStep >= 0 && HarmonyVoicing.KindDegrees(h.Kind) != null)
-                        issues.Add("musicxml: chord kind '" + h.Kind + "' at tick " + start + " has no tones left after its degrees; it is not voiced");
-                    else
-                        issues.Add("musicxml: chord kind '" + h.Kind + "' at tick " + start + " is not voiced");
-                    continue;
-                }
-                int rootPc = Mod12(rootStep + h.RootAlter);
-                // The Neapolitan sixth sounds in first inversion (its third in the bass) unless the
-                // notation writes its own bass or inversion.
-                int inversion = h.Inversion;
-                if (!h.HasInversion && !h.HasBass && h.Kind == "Neapolitan") inversion = 1;
-                int bassPc = rootPc;
-                if (h.HasBass && HarmonyVoicing.StepSemitone(h.BassStep) >= 0)
-                    bassPc = Mod12(HarmonyVoicing.StepSemitone(h.BassStep) + h.BassAlter);
-                else if (inversion > 0)
-                {
-                    // An inversion counts chord tones (third, fifth, seventh…), not sorted intervals.
-                    if (inversion >= chordTones.Length)
-                        issues.Add("musicxml: inversion " + inversion + " at tick " + start + " is past the chord's tones; read as root position");
-                    else
-                        bassPc = Mod12(rootPc + chordTones[inversion]);
-                }
-                int bassMidi = 36 + bassPc;
-                int rootMidi = 48 + rootPc;
-                var chord = new List<int>(intervals.Length);
-                foreach (int iv in intervals)
-                {
-                    int pitch = rootMidi + iv;
-                    if (pitch < 0 || pitch > 127)
-                    {
-                        issues.Add("musicxml: chord tone " + pitch + " at tick " + start + " is outside the MIDI range; it is skipped");
-                        continue;
-                    }
-                    chord.Add(pitch);
-                }
-                voiced++;
-
-                // A slow score blends; a symbol shorter than two beats is one block at any tempo,
-                // so a brief change is not thinned to a lone bass strike.
-                if (!comping || end - start < 2 * divisions)
-                {
-                    long dur = end - start;
-                    Add(bassMidi, start, dur, 80);
-                    foreach (int p in chord) Add(p, start, dur, 80);
-                    continue;
-                }
-                // A pickup off the beat grid still sounds its chord at the onset.
-                if (start % divisions != 0)
-                    foreach (int p in chord) Add(p, start, Math.Min(eighth, end - start), 75);
-                long firstBar = start / barTicks * barTicks;
-                for (long bar = firstBar; bar < end; bar += barTicks)
-                {
-                    for (int k = 0; k < beatsPerBar; k++)
-                    {
-                        long tick = bar + (long)k * divisions;
-                        if (tick < start || tick >= end) continue;
-                        bool bassBeat = k == 0 || (beatsPerBar >= 4 && beatsPerBar % 2 == 0 && k == beatsPerBar / 2);
-                        long dur = Math.Min(eighth, end - tick);
-                        if (bassBeat) Add(bassMidi, tick, dur, 80);
-                        else foreach (int p in chord) Add(p, tick, dur, 75);
-                    }
-                }
-            }
-
-            if (voiced == 0) return;
-            string id = "harmony";
-            string uniqueId = id;
-            for (int suffix = 2; usedIds.Contains(uniqueId); suffix++) uniqueId = id + "-" + suffix;
-            usedIds.Add(uniqueId);
-            voices.Add(new Voice { Id = uniqueId, Timbre = TimbreOf(harmonies[0].Part.Info, new VoiceBuild()), EnterAtLevel = 0, Priority = -1, Hand = PianoHand.Auto });
-            generated.Sort(delegate (ScoreNote a, ScoreNote b)
-            {
-                int cmp = a.Start.CompareTo(b.Start);
-                return cmp != 0 ? cmp : a.Pitch.CompareTo(b.Pitch);
-            });
-            noteList.AddRange(generated);
-            if (endMost > lengthTicks) lengthTicks = endMost;
-            issues.Add("musicxml: read " + voiced + " chord symbols as a " + (comping ? "comping" : "sustained") + " accompaniment");
+            // The living accompaniment — style, voice leading, active bass, pedal and metric weight —
+            // is built from the deduped symbols. The reader resolves the timbre from the harmony part.
+            Timbre timbre = TimbreOf(harmonies[0].Part.Info, new VoiceBuild());
+            var symbols = new List<(long Tick, MusicXmlHarmonyEvent H)>();
+            foreach (var x in harmonies) symbols.Add((x.Tick, x.H));
+            HarmonyAccompaniment.Add(symbols, timbre, voices.Count, score, measureEnd, voices, noteList, pedals, usedIds, ref lengthTicks, issues);
         }
 
         private static int Mod12(int semitones)
