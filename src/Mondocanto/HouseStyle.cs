@@ -102,6 +102,59 @@ namespace Mondocanto
         public const int VibratoRampMsAtExpression100 = 150;
 
         /// <summary>
+        /// The shortest phrase the performer reads from the notes of an unmarked stretch, in bars.
+        /// The longer of this and <see cref="InferredPhraseMinQuarters"/> applies. A house reading,
+        /// not a limit on the score: a stretch shorter than this still becomes one phrase when the
+        /// page writes no phrase marks at all.
+        /// </summary>
+        public const int InferredPhraseMinBars = 2;
+
+        /// <summary>The shortest inferred phrase in quarters, so a short bar (2/4) still groups two bars of four quarters.</summary>
+        public const int InferredPhraseMinQuarters = 4;
+
+        /// <summary>
+        /// The longest phrase the performer reads from the notes before it groups again, in bars.
+        /// The longer of this and <see cref="InferredPhraseMaxQuarters"/> applies. A note longer
+        /// than this still makes one phrase: the reading never splits a note.
+        /// </summary>
+        public const int InferredPhraseMaxBars = 8;
+
+        /// <summary>The longest inferred phrase in quarters.</summary>
+        public const int InferredPhraseMaxQuarters = 16;
+
+        /// <summary>
+        /// The dynamic arch of an inferred phrase at expression 100, in parts per thousand of the
+        /// written velocity: it starts here, swells to <see cref="InferredArchPeakPerMille"/> at
+        /// <see cref="InferredArchPeakAtPerMille"/> of the span and tapers to
+        /// <see cref="InferredArchEndPerMille"/>. It scales with expression and the intensity
+        /// response. A written phrase keeps its written dynamics and gets no arch.
+        /// </summary>
+        public const int InferredArchStartPerMille = 940;
+
+        /// <summary>The arch's peak, in parts per thousand of the written velocity, at expression 100.</summary>
+        public const int InferredArchPeakPerMille = 1120;
+
+        /// <summary>Where the arch peaks, in parts per thousand of the phrase span.</summary>
+        public const int InferredArchPeakAtPerMille = 600;
+
+        /// <summary>Where the arch ends, in parts per thousand of the written velocity, at expression 100.</summary>
+        public const int InferredArchEndPerMille = 920;
+
+        /// <summary>
+        /// The metric accent on a downbeat, in parts per thousand of the written velocity at
+        /// expression 100. Only a voice whose written velocities are all equal gets the metric
+        /// accent, and only inside an inferred phrase: a page that writes velocities or phrases
+        /// already says where the weight falls.
+        /// </summary>
+        public const int MetricDownbeatPerMille = 1100;
+
+        /// <summary>The metric accent on the half-bar of an even meter of four or more quarters, at expression 100.</summary>
+        public const int MetricHalfBarPerMille = 1050;
+
+        /// <summary>The metric weight of a note between the beats, at expression 100. A note on another beat stays as written.</summary>
+        public const int MetricOffbeatPerMille = 950;
+
+        /// <summary>
         /// The widest chord one hand strikes together, in semitones from its lowest to its
         /// highest key: a major ninth. This is the house pianist's hand; it does not scale with
         /// expression. A wider chord in one hand is reported and, with the Hands gesture, rolled.

@@ -1,4 +1,4 @@
-# Mondocanto 0.20.0
+# Mondocanto 0.21.0
 
 One performer for a written score.
 
@@ -43,7 +43,8 @@ release. Strings and horn breathe between phrases: they lift before each new phr
 first note speaks with a bow bite or a breath bloom. The pianist's hands roll a chord they
 cannot reach, arrive late after a leap they cannot make in time, and leave their keys early to
 make a leap. The string section's bow arrives late after a bow change it cannot make in time,
-and the lateness carries. A higher expression scales the same reading further; there is no upper cap.
+and the lateness carries. Where the page writes no phrase marks, the performer reads phrases from the
+notes, swells and tapers each one, and gives a voice of flat velocity the weight of the meter. A higher expression scales the same reading further; there is no upper cap.
 
 Intensity chooses which voices play. Each voice names the level at which it enters. Higher
 intensity also plays closer to the page. The conductor changes intensity at the next bar line:
@@ -162,8 +163,9 @@ dotnet run --project src/Mondocanto.Cli -- render --out ode-xml-page.wav --score
 `listening/ode-to-joy.mid` and `listening/ode-to-joy.musicxml` ship with Mondocanto: the same
 melody of Beethoven's Ode to Joy (public domain), hand-written once as a one-channel MIDI
 file and once as MusicXML. At `--expression 0` the two render byte-identically; the MusicXML
-also writes a slur over each four-bar phrase, so at higher expression it breathes and shapes
-where the MIDI has nothing to shape. Every other option works on a loaded score:
+also writes a slur over each four-bar phrase. The MIDI writes none, so at higher expression the
+performer reads its phrases from the notes (*Phrasing*, below) and finds the same two four-bar
+spans. Every other option works on a loaded score:
 `--expression 0` plays the page, `--seconds` loops it, `--change` moves the intensity at its
 bar lines, and the technique notices print as for the house pieces. `--score` overrides
 `--piece`.
@@ -203,8 +205,8 @@ What MIDI reads as:
   wherever the controller is written — a separate controller track still pedals the staves
   of its channel. A pedal still down at the end rings one tick past the written length, so
   the last release is covered. Sustain on a non-piano voice is reported, not mapped.
-- **Phrases.** MIDI carries none, so a MIDI-loaded score has no phrase marks: rubato and
-  breath have nothing to shape. MusicXML writes them (below).
+- **Phrases.** MIDI carries none, so a MIDI-loaded score has no phrase marks. The performer
+  reads phrases from its notes instead (*Phrasing*, below). MusicXML writes them (below).
 
 What MusicXML reads as — the notation MIDI cannot carry:
 
@@ -269,7 +271,7 @@ is the engine's tick-array limit. An existing WAV file is still left untouched.
 ## Gestures
 
 The interpretive gestures are flags on `PerformancePlan.Gestures` (`HouseGestures`): Rubato,
-Roll, Lead, Voicing, Tenuto, Agogic, Breath, Hands and Bowing. The default is All. Written marks — tempo, pedal,
+Roll, Lead, Voicing, Tenuto, Agogic, Breath, Hands, Bowing and Phrasing. The default is All. Written marks — tempo, pedal,
 phrase dynamics, articulation — are the page and always apply. BowCarry is an extra opt-in gesture
 (one bow's carry, below) that is **not** in All, so the default render and `--isolate all` never
 see it; add it explicitly with `--isolate all,bowcarry` or `--isolate bowcarry`.
@@ -285,6 +287,7 @@ see it; add it explicitly with `--isolate all,bowcarry` or `--isolate bowcarry`.
 --isolate bowing            # the string section's bow: late bow changes
 --isolate bowcarry          # one bow's carry: mid-note bow changes on a long slur (opt-in)
 --isolate all,bowcarry      # the house reading plus one bow's carry
+--isolate rubato,phrasing   # rubato over the phrases read from an unmarked score's notes
 --isolate none              # the page with no interpretive gesture
 ```
 
@@ -292,6 +295,53 @@ At expression 100 and intensity response 1000 (level 0) the melody lead is 20 ms
 rank. Higher intensity plays closer to the page and scales the lead down, so for a clean
 timing series use level 0: `--isolate lead --level 0 --expression 50/200/600` gives
 10/40/120 ms per rank — a series for judging which timing scale is perceptually relevant.
+
+### Phrasing
+
+Most MIDI files, and many generated scores, write no phrase marks. Without a span, rubato,
+breath and the per-phrase roll have nothing to shape, so such a score used to play the same at
+every expression. With the Phrasing gesture (in All, so on by default) the performer reads
+phrases from the notes of every stretch that no written phrase mark covers. Written marks always
+win where they are: an inferred phrase never overlaps one, and it never writes a dynamic.
+
+**Where a phrase ends.** The performer follows the top note of each onset across every voice of
+the page, at every level, so an intensity change never moves a phrase. A boundary is likelier:
+
+- after silence: the whole score resting (strongest), or the top line resting an eighth or more;
+- after a note held at least twice as long as the one before it, or longer than the next;
+- after a cadence-like arrival: a note of a beat or more, on the beat, reached by step (more so
+  on a downbeat);
+- before a leap of a fifth or more (7 semitones).
+
+The phrases group in whole bars where they can, preferring four bars, then two or eight. A
+phrase lasts at least the longer of 2 bars and 4 quarters, and at most the longer of 8 bars and
+16 quarters, where the notes allow: a note longer than that is never split, and an unmarked
+score shorter than that is one phrase. A pickup within a beat of the bar line belongs to the
+phrase it leads into. A phrase runs from its first onset to its last note's release. An open
+stretch between written marks that is shorter than the shortest phrase is left alone.
+
+**How it is played.** An inferred phrase is shaped like a written slur: rubato eases and
+ritards over it, strings and horn breathe into it, and its chords draw their roll width. Its
+draws come from their own seeded streams, so inferring never moves a written phrase's draw. At
+expression 100 and level 0 it also:
+
+- **swells and tapers**: from 940 ‰ of the written velocity at its start to 1120 ‰ at 60 % of
+  the span, then down to 920 ‰ at its end;
+- **feels the meter**, for a voice written at one flat velocity only (a voice that writes its
+  own velocities already says where the weight falls): 1100 ‰ on a downbeat, 1050 ‰ on the
+  half-bar of an even meter of four or more quarters, 950 ‰ between the beats, the beats
+  themselves as written.
+
+Both scale with expression and the intensity response, like the other gestures. Expression 0,
+or Phrasing isolated out, plays the page. The command line says what the reading found:
+
+```text
+notice: ace: music.phrase: the score has no phrase marks: the performer reads 15 phrases from the notes, with a metric accent on 1 voice of flat velocity
+```
+
+A score whose marks leave stretches open names how many phrases fill them. With Phrasing
+isolated out, a score with no phrase marks prints that rubato and breath have nothing to shape.
+At expression 0, and for a score whose marks cover every onset, nothing is printed.
 
 ### Breath
 

@@ -45,7 +45,15 @@ namespace Mondocanto
         /// gesture set never sees it, so the shipped renders are unchanged.
         /// </summary>
         BowCarry = 512,
-        All = Rubato | Roll | Lead | Voicing | Tenuto | Agogic | Breath | Hands | Bowing,
+        /// <summary>
+        /// The performer's own phrasing where the page writes none: every stretch of the score
+        /// that no phrase mark covers is read into phrases from its notes (rests, long notes,
+        /// arrivals, bar groupings), so rubato, roll and breath have spans there. An inferred
+        /// phrase swells and tapers, and a voice of flat written velocity takes a metric accent
+        /// inside it. Written phrase marks always win where they are. See <see cref="PhraseInference"/>.
+        /// </summary>
+        Phrasing = 1024,
+        All = Rubato | Roll | Lead | Voicing | Tenuto | Agogic | Breath | Hands | Bowing | Phrasing,
     }
 
     /// <summary>How to read a score. Expression 0 is the page. Intensity chooses which voices enter.</summary>
@@ -145,6 +153,9 @@ namespace Mondocanto
         public long LengthSamples;
         // Bar lines that begin a bar: a bar line on the written end closes the piece instead.
         internal int BarStarts;
+        // The phrases this reading shaped: the written marks, then the inferred ones. A bar-line
+        // join breathes against the same spans.
+        internal PhraseMark[] Phrases = Array.Empty<PhraseMark>();
     }
 
     /// <summary>
@@ -287,10 +298,28 @@ namespace Mondocanto
         {
             Voice[] voices = score.Voices ?? Array.Empty<Voice>();
             ScoreNote[] notes = score.Notes ?? Array.Empty<ScoreNote>();
-            PhraseMark[] phrases = score.Phrases ?? Array.Empty<PhraseMark>();
+            PhraseMark[] writtenPhrases = score.Phrases ?? Array.Empty<PhraseMark>();
+            // The performer's own phrasing fills what the page leaves open. The written marks keep
+            // their indexes and draws; the inferred ones follow them.
+            PhraseMark[] inferred = (plan.Gestures & HouseGestures.Phrasing) != 0
+                ? PhraseInference.Infer(score) : Array.Empty<PhraseMark>();
+            int writtenCount = writtenPhrases.Length;
+            PhraseMark[] phrases = writtenPhrases;
+            if (inferred.Length > 0)
+            {
+                phrases = new PhraseMark[writtenCount + inferred.Length];
+                Array.Copy(writtenPhrases, phrases, writtenCount);
+                Array.Copy(inferred, 0, phrases, writtenCount, inferred.Length);
+            }
             TempoMark[] tempos = score.TempoMarks ?? Array.Empty<TempoMark>();
             PedalMark[] pedals = score.Pedals ?? Array.Empty<PedalMark>();
             int response = HouseStyle.IntensityResponse(plan.IntensityLevel);
+            // The inferred shape (arch and metric accent) scales like the other gestures.
+            long shapeAmount = inferred.Length > 0 && plan.Expression > 0
+                ? (long)((System.Numerics.BigInteger)plan.Expression * response / 100) : 0;
+            bool[] flatVoices = shapeAmount > 0 ? PhraseInference.FlatVoices(score) : Array.Empty<bool>();
+            long shapeDiv = score.Divisions;
+            long shapeBar = (long)score.Divisions * score.BeatsPerBar;
             var work = new List<Work>();
             for (int i = 0; i < notes.Length; i++)
             {
@@ -330,6 +359,17 @@ namespace Mondocanto
                     duration = Math.Max(1, (long)((System.Numerics.BigInteger)duration * plan.ArticulationPerMille / 1000L));
                 int dynamic = DynamicAt(phrases, note.Start);
                 long velocity = (long)note.Velocity * dynamic / 1000L;
+                if (shapeAmount > 0)
+                {
+                    int shaped = FindWinningPhrase(phrases, note.Start);
+                    if (shaped >= writtenCount)
+                    {
+                        long factor = PhraseInference.ShapePerMille(phrases[shaped], note.Start,
+                            flatVoices[note.Voice], shapeDiv, shapeBar, score.BeatsPerBar, shapeAmount);
+                        System.Numerics.BigInteger wide = (System.Numerics.BigInteger)velocity * factor / 1000L;
+                        velocity = wide > int.MaxValue ? int.MaxValue : (long)wide;
+                    }
+                }
                 if (notes[note.Index].Articulation == Articulation.Accent) velocity = velocity * 115L / 100L;
                 if (notes[note.Index].Articulation == Articulation.Tenuto && plan.Expression > 0
                     && (plan.Gestures & HouseGestures.Tenuto) != 0)
@@ -387,7 +427,7 @@ namespace Mondocanto
                 return new Realization();
             }
 
-            int[] phraseOrder = PhraseOrder(phrases);
+            int[] phraseOrder = PhraseOrder(writtenPhrases);
             int[] gain = new int[phrases.Length];
             var rng = new MusicRng(plan.Seed, "rubato");
             for (int i = 0; i < phraseOrder.Length; i++)
@@ -398,6 +438,15 @@ namespace Mondocanto
             var rollRng = new MusicRng(plan.Seed, "roll");
             for (int i = 0; i < phraseOrder.Length; i++)
                 rollGain[phraseOrder[i]] = HouseStyle.RollGainMin + rollRng.NextInt(HouseStyle.RollGainSpan);
+            // Inferred phrases draw from their own streams, in written order, so inferring never
+            // moves a written phrase's draw.
+            var inferredRng = new MusicRng(plan.Seed, "rubato.inferred");
+            var inferredRollRng = new MusicRng(plan.Seed, "roll.inferred");
+            for (int i = writtenCount; i < phrases.Length; i++)
+            {
+                gain[i] = HouseStyle.PhraseGainMin + inferredRng.NextInt(HouseStyle.PhraseGainSpan);
+                rollGain[i] = HouseStyle.RollGainMin + inferredRollRng.NextInt(HouseStyle.RollGainSpan);
+            }
 
             // The denominator is checked before the tick map is allocated, so a tempo that cannot
             // be read never costs a length-sized array.
@@ -716,7 +765,7 @@ namespace Mondocanto
                 if (realized[i].EndSample > realized[i].StartSample && realized[i].EndSample > length) length = realized[i].EndSample;
             int barStarts = (int)(nominal / barTicks) + (nominal % barTicks != 0 ? 1 : 0);
             if (barStarts > bars) barStarts = bars;
-            return new Realization { Notes = realized, BarSamples = barSamples, LengthSamples = length, BarStarts = barStarts };
+            return new Realization { Notes = realized, BarSamples = barSamples, LengthSamples = length, BarStarts = barStarts, Phrases = phrases };
         }
 
         /// <summary>

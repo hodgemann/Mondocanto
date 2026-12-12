@@ -692,7 +692,7 @@ public class PerformerTests
     }
 
     [Test]
-    public void Phraseless_Roll_Keeps_The_Base_Width()
+    public void Phraseless_Roll_Keeps_The_Base_Width_Without_Phrasing()
     {
         var score = Meter();
         Realization a = Play(score, Plan(100, rate: 10000, seed: 1));
@@ -1004,8 +1004,12 @@ public class PerformerTests
         };
     }
 
+    // These fixtures pin each gesture on a page with no phrase marks, so they play without the
+    // performer's inferred phrasing; PhraseInferenceTests covers that reading.
+    private const HouseGestures Unphrased = HouseGestures.All & ~HouseGestures.Phrasing;
+
     private static PerformancePlan Plan(int expression, int level = 0, int rate = 1000, int seed = 1)
-        => new PerformancePlan(seed, level, expression, rate);
+        => new PerformancePlan(seed, level, expression, rate) { Gestures = Unphrased };
 
     private static Realization Play(Score score, PerformancePlan plan)
     {
@@ -4304,13 +4308,13 @@ public class RobustnessTests
     {
         var rotation = new Rotation();
         rotation.Add(Leap(false));
-        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.All & ~HouseGestures.Phrasing });
         Assert.That(Note(conductor, 1).StartSample, Is.EqualTo(2051), "the level 0 leap lands past the bar");
         conductor.Mix(new float[2000], 1, 1f);
         conductor.SetIntensity(1);
 
         var issues = new List<string>();
-        RealizedNote wanted = Performer.Realize(Leap(false), new PerformancePlan(1, 1, 100, 10000), issues).Notes.Single(n => n.Index == 1);
+        RealizedNote wanted = Performer.Realize(Leap(false), new PerformancePlan(1, 1, 100, 10000) { Gestures = HouseGestures.All & ~HouseGestures.Phrasing }, issues).Notes.Single(n => n.Index == 1);
         Assert.That(wanted.StartSample, Is.LessThan(2000), "the level 1 reading wants it before the bar");
         // The leap the old reading had not sounded yet sounds at the bar, the soonest it can,
         // with the new reading's length, and no later than the note written after it.
@@ -4326,7 +4330,7 @@ public class RobustnessTests
     {
         var rotation = new Rotation();
         rotation.Add(Leap(true));
-        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.All & ~HouseGestures.Phrasing });
         conductor.Mix(new float[2000], 1, 1f);
         conductor.SetIntensity(1);
         ScheduledNote held = Note(conductor, 3);
@@ -4346,7 +4350,7 @@ public class RobustnessTests
     {
         var rotation = new Rotation();
         rotation.Add(Leap(true));
-        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000));
+        var conductor = new Conductor(rotation, new PerformancePlan(1, 0, 100, 10000) { Gestures = HouseGestures.All & ~HouseGestures.Phrasing });
         ScheduledNote[] page = conductor.Scheduled();
         conductor.Mix(new float[2000], 1, 1f);
         conductor.SetIntensity(1);

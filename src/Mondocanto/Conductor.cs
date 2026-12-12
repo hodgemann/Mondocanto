@@ -917,7 +917,7 @@ namespace Mondocanto
                 if (bowFits && (_plan.Gestures & HouseGestures.Breath) != 0)
                 {
                     _breathStarted ??= new Dictionary<int, HashSet<int>>();
-                    bowFits = Performer.BreatheJoined(kept, score.Phrases ?? Array.Empty<PhraseMark>(), score.Voices ?? Array.Empty<Voice>(), _plan, response, barAt, before, _breathStarted);
+                    bowFits = Performer.BreatheJoined(kept, made.Phrases, score.Voices ?? Array.Empty<Voice>(), _plan, response, barAt, before, _breathStarted);
                     // The entrance may have moved lower-priority struck attacks: settle piano damping
                     // again at the attacks the breath actually left, by the join's own rules.
                     if (bowFits) ResettleDamping(kept, before, made, shift, barAt, barTick, _plan.SampleRate);
