@@ -1,4 +1,4 @@
-# Mondocanto 0.21.3
+# Mondocanto 0.22.0
 
 One performer for a written score.
 
@@ -250,6 +250,26 @@ What MusicXML reads as — the notation MIDI cannot carry:
 - **Pedal.** `<pedal type="start/stop/change">` maps through the shared sustain windows for
   piano voices only; a pedal still down at the end rings one tick past the written length.
   Pedal on a non-piano voice is reported, not mapped.
+- **Chord symbols.** `<harmony>` reads as an accompaniment, on by default, so a lead sheet or an
+  ABC-exported score whose chords live only in the symbols is no longer a bare melody. Each symbol
+  sounds from its onset to the next symbol (or the written end), voiced from its `<kind>`,
+  `<root-alter>`, `<degree>` edits (add/alter/subtract), `<bass>` and `<inversion>`. Every kind the
+  MusicXML spec defines that can be voiced is voiced — triads, sevenths, sixths, ninths, elevenths,
+  thirteenths, suspensions, the augmented-sixth chords (Italian/French/German/Neapolitan), Tristan
+  and power; a kind with no chord (`none`, an undefined `other`, an unknown kind) or a numeral-only
+  `<function>` is reported, never dropped silently. The accompaniment is one voice below the
+  melody's priority, so the tune still leads, and the performer's roll, voicing, hands and breath
+  take it as any voice. Its instrument follows the harmony part's `<midi-instrument>`; piano without
+  one. The character adapts to the score: at a quarter-note tempo of 100 bpm or more it comps — bass
+  in octave 2 on the downbeat (and the half-bar of an even meter of four or more quarters), the chord
+  in octave 3 on the other beats, eighth-length strikes at velocity 80 (bass) and 75 (chord); slower,
+  it holds sustained block chords at velocity 80. A symbol shorter than two beats is one block at any
+  tempo. The bass is the written `<bass>`, else the inversion tone (counting chord tones, not sorted
+  intervals), else the root; the Neapolitan sixth sounds in first inversion unless the notation writes
+  its own bass or inversion. When a part already writes
+  chords, the harmony is realized by those written notes and no accompaniment is generated over them
+  (reported, not doubled). A notice names how many symbols were read and the character chosen. The
+  MIDI reader is unchanged — abc2midi's chord track already carries the harmony.
 
 Reading limits, not engine changes: phrase marks are score-wide (the engine's model), so
 dynamics in simultaneous parts follow the one phrase winner at a tick rather than each part

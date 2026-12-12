@@ -139,6 +139,35 @@ namespace Mondocanto
     }
 
     /// <summary>
+    /// A harmony (chord symbol) at the measure cursor: its root, kind, optional bass, inversion and
+    /// degree edits. The mapping voices it into an accompaniment; the parser only reads the notation.
+    /// </summary>
+    internal sealed class MusicXmlHarmonyEvent : MusicXmlEvent
+    {
+        public long Offset;
+        public bool HasOffset;
+        public string RootStep = "";
+        public int RootAlter;
+        /// <summary>A functional harmony (Roman numeral) written instead of a root; not pitch-voiced.</summary>
+        public string? Function;
+        public string Kind = "";
+        public bool HasBass;
+        public string BassStep = "";
+        public int BassAlter;
+        public int Inversion;
+        public bool HasInversion;
+        public List<MusicXmlDegree> Degrees = new List<MusicXmlDegree>();
+    }
+
+    /// <summary>One &lt;degree&gt; edit: a 1-based degree value, its chromatic alter, and add/alter/subtract.</summary>
+    internal sealed class MusicXmlDegree
+    {
+        public int Value;
+        public int Alter;
+        public string Type = "";
+    }
+
+    /// <summary>
     /// The MusicXML parsing layer: uncompressed XML and compressed .mxl (zip) onto parts and their
     /// events in document order. It knows nothing of voices, timbres or the score's marks;
     /// <see cref="MusicXmlScoreReader"/> maps the events onto a score. The walk is incremental, so
@@ -383,6 +412,7 @@ namespace Mondocanto
                     {
                         case "attributes": ParseAttributes((XElement)XNode.ReadFrom(reader), part, issues); break;
                         case "note": ParseNote((XElement)XNode.ReadFrom(reader), part, issues); break;
+                        case "harmony": ParseHarmony((XElement)XNode.ReadFrom(reader), part, issues); break;
                         case "direction": ParseDirection((XElement)XNode.ReadFrom(reader), part); break;
                         case "sound": part.Events.Add(ParseSound((XElement)XNode.ReadFrom(reader))); break;
                         case "backup": part.Events.Add(new MusicXmlBackupEvent { Duration = Duration((XElement)XNode.ReadFrom(reader)) }); break;
@@ -545,6 +575,67 @@ namespace Mondocanto
                 alter = a;
             int midi = (octave + 1) * 12 + semitone + (int)Math.Round(alter, MidpointRounding.AwayFromZero);
             return midi;
+        }
+
+        private static void ParseHarmony(XElement el, MusicXmlPartData part, IList<string> issues)
+        {
+            var h = new MusicXmlHarmonyEvent();
+            XElement? offset = Child(el, "offset");
+            if (offset != null && double.TryParse(offset.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double o)
+                && !double.IsNaN(o) && !double.IsInfinity(o))
+            { h.Offset = (long)Math.Round(o, MidpointRounding.AwayFromZero); h.HasOffset = true; }
+            XElement? root = Child(el, "root");
+            if (root != null)
+            {
+                h.RootStep = Child(root, "root-step")?.Value.Trim() ?? "";
+                h.RootAlter = Alter(Child(root, "root-alter"), part.Id, "root-alter", issues);
+            }
+            h.Function = Child(el, "function")?.Value.Trim();
+            h.Kind = Child(el, "kind")?.Value.Trim() ?? "";
+            XElement? bass = Child(el, "bass");
+            if (bass != null)
+            {
+                h.HasBass = true;
+                h.BassStep = Child(bass, "bass-step")?.Value.Trim() ?? "";
+                h.BassAlter = Alter(Child(bass, "bass-alter"), part.Id, "bass-alter", issues);
+            }
+            XElement? inv = Child(el, "inversion");
+            if (inv != null && int.TryParse(inv.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int iv))
+            { h.Inversion = iv; h.HasInversion = true; }
+            foreach (XElement deg in Children(el, "degree"))
+            {
+                string type = Child(deg, "degree-type")?.Value.Trim() ?? "";
+                XElement? dv = Child(deg, "degree-value");
+                if (dv == null || !int.TryParse(dv.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) || v < 1)
+                {
+                    issues.Add("musicxml: part '" + part.Id + "' has a chord degree without a valid value; it is skipped");
+                    continue;
+                }
+                if (type != "add" && type != "alter" && type != "subtract")
+                {
+                    issues.Add("musicxml: part '" + part.Id + "' has a chord degree type '" + type + "'; it is skipped");
+                    continue;
+                }
+                h.Degrees.Add(new MusicXmlDegree { Value = v, Type = type, Alter = Alter(Child(deg, "degree-alter"), part.Id, "degree-alter", issues) });
+            }
+            part.Events.Add(h);
+        }
+
+        /// <summary>A chromatic alter element as whole semitones (a decimal in MusicXML), 0 when absent.
+        /// A quarter-tone or malformed alter is reported, not rounded away silently.</summary>
+        private static int Alter(XElement? el, string partId, string name, IList<string> issues)
+        {
+            if (el == null) return 0;
+            if (double.TryParse(el.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double a)
+                && !double.IsNaN(a) && !double.IsInfinity(a))
+            {
+                int rounded = (int)Math.Round(a, MidpointRounding.AwayFromZero);
+                if (a != rounded)
+                    issues.Add("musicxml: part '" + partId + "' has a quarter-tone " + name + " '" + el.Value + "'; rounded to " + rounded + " semitones");
+                return rounded;
+            }
+            issues.Add("musicxml: part '" + partId + "' has a " + name + " '" + el.Value + "', not a number; read as 0");
+            return 0;
         }
 
         private static void ParseDirection(XElement el, MusicXmlPartData part)
