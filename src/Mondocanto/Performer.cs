@@ -466,13 +466,25 @@ namespace Mondocanto
             long[] tickSample = new long[ticks + 1];
             long samples = 0;
             long remainder = 0;
+            // The winning phrase changes only where a phrase starts or ends, so it is found once per
+            // stretch between those edges, not once per tick against every phrase.
+            bool rubato = (plan.Gestures & HouseGestures.Rubato) != 0 && plan.Expression != 0;
+            long[] edges = rubato ? PhraseEdges(phrases) : Array.Empty<long>();
+            int edge = 0;
+            long nextEdge = 0;
+            int stretchWinner = -1;
             try
             {
                 for (int tick = 0; tick < ticks; tick++)
                 {
                     tickSample[tick] = samples;
-                    long stretch = (plan.Gestures & HouseGestures.Rubato) != 0
-                        ? StretchAt(phrases, gain, response, plan.Expression, tick) : 1000;
+                    if (rubato && tick >= nextEdge)
+                    {
+                        stretchWinner = FindWinningPhrase(phrases, tick);
+                        while (edge < edges.Length && edges[edge] <= tick) edge++;
+                        nextEdge = edge < edges.Length ? edges[edge] : long.MaxValue;
+                    }
+                    long stretch = rubato ? StretchOf(phrases, stretchWinner, gain, response, plan.Expression, tick) : 1000;
                     int tempo = TempoPerMilleAt(tempos, tick);
                     int scale = TempoScaleAt(plan, tick);
                     long numer;
@@ -1162,9 +1174,24 @@ namespace Mondocanto
             return order;
         }
 
-        private static long StretchAt(PhraseMark[] phrases, int[] gain, int response, int expression, long tick)
+        // Every tick where a phrase starts or ends, in order, once each.
+        private static long[] PhraseEdges(PhraseMark[] phrases)
         {
-            int winner = FindWinningPhrase(phrases, tick);
+            var edges = new List<long>(phrases.Length * 2);
+            foreach (PhraseMark p in phrases)
+            {
+                if (p == null) continue;
+                edges.Add(p.Start);
+                edges.Add(p.End);
+            }
+            edges.Sort();
+            var distinct = new List<long>(edges.Count);
+            foreach (long e in edges) if (distinct.Count == 0 || distinct[distinct.Count - 1] != e) distinct.Add(e);
+            return distinct.ToArray();
+        }
+
+        private static long StretchOf(PhraseMark[] phrases, int winner, int[] gain, int response, int expression, long tick)
+        {
             if (winner < 0 || expression == 0) return 1000;
             PhraseMark mark = phrases[winner];
             long span = mark.End - mark.Start;

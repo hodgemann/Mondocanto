@@ -293,8 +293,101 @@ namespace Mondocanto
             }
         }
 
-        // The best grouping from each onset to the end of the stretch: where each phrase ends.
-        private static int[] Group(long[] anchor, int[] boundary, long bar, long minLength, long maxLength)
+        /// <summary>
+        /// The best grouping of a stretch: for each onset, where its phrase ends (the next phrase's
+        /// first onset, or <c>m</c> for the stretch's end). A phrase from i to j scores the boundary
+        /// evidence at j, its bar-grouping points and a penalty outside the length range, less the
+        /// cost of a phrase; ties keep the longer phrase. Every candidate end within the longest
+        /// phrase is weighed, through a range-maximum tree, so a dense stretch costs n log n per
+        /// bar grouping, never a scan of every pair of onsets.
+        /// </summary>
+        internal static int[] Group(long[] anchor, int[] boundary, long bar, long minLength, long maxLength)
+        {
+            int m = boundary.Length;
+            var best = new long[m + 1];
+            var next = new int[m + 1];
+            int size = 1;
+            while (size < Math.Max(1, m)) size <<= 1;
+            var treeValue = new long[2 * size];
+            var treeIndex = new int[2 * size];
+            for (int i = 0; i < 2 * size; i++) { treeValue[i] = long.MinValue; treeIndex[i] = -1; }
+            for (int i = m - 1; i >= 0; i--)
+            {
+                long bestScore = long.MinValue;
+                int bestNext = -1;
+                void Offer(long score, int j)
+                {
+                    if (score > bestScore || (score == bestScore && j > bestNext)) { bestScore = score; bestNext = j; }
+                }
+                long Penalty(long length, int j)
+                {
+                    long pen = 0;
+                    if (length < minLength && (j < m || i > 0)) pen += OutOfRangePenalty;
+                    if (length > maxLength) pen += OutOfRangePenalty;
+                    return pen;
+                }
+                // The candidate ends: every onset whose phrase stays within the longest phrase, and
+                // the next onset however far it is.
+                int hi = UpperBound(anchor, i + 1, m + 1, anchor[i] + maxLength) - 1;
+                if (hi < i + 1)
+                {
+                    long length = anchor[i + 1] - anchor[i];
+                    Offer((i + 1 < m ? boundary[i + 1] : 0) + LengthPoints(length, bar) - PhraseCost - Penalty(length, i + 1) + best[i + 1], i + 1);
+                }
+                else
+                {
+                    if (hi == m)
+                    {
+                        long length = anchor[m] - anchor[i];
+                        Offer(LengthPoints(length, bar) - PhraseCost - Penalty(length, m), m);
+                    }
+                    int last = Math.Min(hi, m - 1);
+                    if (last >= i + 1)
+                    {
+                        // Ends short of the shortest phrase, then ends within range; bar points are
+                        // weighed exactly below, so here they count as none.
+                        int lo = LowerBound(anchor, i + 1, last + 1, anchor[i] + minLength);
+                        if (lo > i + 1)
+                        {
+                            Query(treeValue, treeIndex, size, i + 1, lo - 1, out long v, out int j);
+                            if (j >= 0) Offer(v - PhraseCost - OutOfRangePenalty, j);
+                        }
+                        if (lo <= last)
+                        {
+                            Query(treeValue, treeIndex, size, lo, last, out long v, out int j);
+                            if (j >= 0) Offer(v - PhraseCost, j);
+                        }
+                        // Ends a whole number of bars on: the bar points, exactly.
+                        for (long length = bar; length <= maxLength; length += bar)
+                        {
+                            int points = LengthPoints(length, bar);
+                            int a = LowerBound(anchor, i + 1, last + 1, anchor[i] + length);
+                            int b = UpperBound(anchor, i + 1, last + 1, anchor[i] + length) - 1;
+                            if (a > b) continue;
+                            Query(treeValue, treeIndex, size, a, b, out long v, out int j);
+                            if (j >= 0) Offer(v + points - PhraseCost - Penalty(length, j), j);
+                        }
+                    }
+                }
+                best[i] = bestScore;
+                next[i] = bestNext;
+                // This onset is now a candidate end for the onsets before it.
+                int leaf = size + i;
+                treeValue[leaf] = boundary[i] + best[i];
+                treeIndex[leaf] = i;
+                for (leaf >>= 1; leaf >= 1; leaf >>= 1)
+                {
+                    int l = 2 * leaf, r = l + 1;
+                    bool right = treeValue[r] > treeValue[l] || (treeValue[r] == treeValue[l] && treeIndex[r] > treeIndex[l]);
+                    treeValue[leaf] = right ? treeValue[r] : treeValue[l];
+                    treeIndex[leaf] = right ? treeIndex[r] : treeIndex[l];
+                }
+            }
+            return next;
+        }
+
+        /// <summary>The same grouping by weighing every pair of onsets: the reference <see cref="Group"/> must match.</summary>
+        internal static int[] GroupPairwise(long[] anchor, int[] boundary, long bar, long minLength, long maxLength)
         {
             int m = boundary.Length;
             var best = new long[m + 1];
@@ -318,6 +411,46 @@ namespace Mondocanto
                 next[i] = bestNext;
             }
             return next;
+        }
+
+        // The largest value in [from, to], the later index on a tie.
+        private static void Query(long[] value, int[] index, int size, int from, int to, out long bestValue, out int bestIndex)
+        {
+            bestValue = long.MinValue;
+            bestIndex = -1;
+            for (int l = from + size, r = to + size + 1; l < r; l >>= 1, r >>= 1)
+            {
+                if ((l & 1) == 1) { Take(value[l], index[l], ref bestValue, ref bestIndex); l++; }
+                if ((r & 1) == 1) { r--; Take(value[r], index[r], ref bestValue, ref bestIndex); }
+            }
+        }
+
+        private static void Take(long v, int j, ref long bestValue, ref int bestIndex)
+        {
+            if (j < 0) return;
+            if (v > bestValue || (v == bestValue && j > bestIndex)) { bestValue = v; bestIndex = j; }
+        }
+
+        // First index in [from, to) whose value is at least key (to if none).
+        private static int LowerBound(long[] values, int from, int to, long key)
+        {
+            while (from < to)
+            {
+                int mid = (int)(((long)from + to) >> 1);
+                if (values[mid] < key) from = mid + 1; else to = mid;
+            }
+            return from;
+        }
+
+        // First index in [from, to) whose value is above key (to if none).
+        private static int UpperBound(long[] values, int from, int to, long key)
+        {
+            while (from < to)
+            {
+                int mid = (int)(((long)from + to) >> 1);
+                if (values[mid] <= key) from = mid + 1; else to = mid;
+            }
+            return from;
         }
 
         private static int LengthPoints(long length, long bar)

@@ -138,6 +138,51 @@ public class PhraseInferenceTests
     }
 
     [Test]
+    public void The_Grouping_Matches_Weighing_Every_Pair()
+    {
+        var rng = new Random(11);
+        for (int trial = 0; trial < 400; trial++)
+        {
+            long div = new[] { 1, 2, 4, 12 }[rng.Next(4)];
+            long bar = div * rng.Next(1, 7);
+            long minLength = Math.Max(bar * 2, div * 4), maxLength = Math.Max(bar * 8, div * 16);
+            int m = rng.Next(1, 200);
+            var anchor = new long[m + 1];
+            var boundary = new int[m];
+            long t = 0;
+            for (int i = 0; i < m; i++)
+            {
+                // Some onsets share an anchor (pickups snap to the bar line); gaps vary widely.
+                t += rng.Next(4) == 0 ? 0 : rng.Next(1, (int)(bar * (rng.Next(6) == 0 ? 12 : 1)) + 1);
+                anchor[i] = t;
+                boundary[i] = i == 0 ? 0 : rng.Next(0, 12);
+            }
+            anchor[m] = t + rng.Next(1, (int)bar * 3);
+            Assert.That(PhraseInference.Group(anchor, boundary, bar, minLength, maxLength),
+                Is.EqualTo(PhraseInference.GroupPairwise(anchor, boundary, bar, minLength, maxLength)), "trial " + trial);
+        }
+    }
+
+    [Test]
+    public void A_Dense_Stretch_Reads_Quickly()
+    {
+        // 200,000 one-tick onsets at 25,000 ticks a quarter: the whole stretch fits in two bars, so a
+        // pairwise grouping would weigh about twenty billion candidates.
+        var notes = new ScoreNote[200000];
+        for (int i = 0; i < notes.Length; i++) notes[i] = new ScoreNote { Voice = 0, Pitch = 40 + i % 50, Start = i, Duration = 1 };
+        var score = new Score
+        {
+            Id = "dense", Divisions = 25000, BeatsPerBar = 4, TempoBpm = 60,
+            Voices = new[] { new Voice { Id = "v" } }, Notes = notes,
+        };
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        PhraseMark[] phrases = PhraseInference.Infer(score);
+        watch.Stop();
+        Assert.That(phrases.Length, Is.GreaterThan(0));
+        Assert.That(watch.Elapsed.TotalSeconds, Is.LessThan(30));
+    }
+
+    [Test]
     public void A_Note_Longer_Than_The_Longest_Phrase_Is_Never_Split()
     {
         var score = new Score
