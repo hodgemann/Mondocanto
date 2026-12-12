@@ -1589,6 +1589,24 @@ public class SynthTests
         Assert.That(File.Exists(path), Is.False);
     }
 
+    [Test]
+    public void Wav_Is_Mastered_To_Full_Scale()
+    {
+        // Mondocanto writes a master, not a turned-down stream: the file's peak reaches 0 dBFS.
+        string path = Path.Combine(Path.GetTempPath(), "mondocanto-master-" + Guid.NewGuid().ToString("N") + ".wav");
+        var conductor = Repertoire.Start(1, 3, 0, 8000);
+        WavFile.Write(path, 8000, conductor, 8000);
+        byte[] bytes = File.ReadAllBytes(path);
+        int peak = 0;
+        for (int i = 44; i + 1 < bytes.Length; i += 2)
+        {
+            int v = (short)(bytes[i] | (bytes[i + 1] << 8));
+            peak = Math.Max(peak, Math.Abs(v));
+        }
+        Assert.That(peak, Is.EqualTo(32767), "the master peaks at 0 dBFS");
+        File.Delete(path);
+    }
+
     private static float[] Render()
     {
         var dst = new float[800];

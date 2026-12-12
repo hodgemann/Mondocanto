@@ -7,8 +7,9 @@ using System.IO;
 namespace Mondocanto
 {
     /// <summary>
-    /// Writes 16-bit mono PCM. The WAV size field is 32-bit, so a longer buffer is refused rather than cut short.
-    /// An existing path is refused rather than overwritten.
+    /// Writes 16-bit mono PCM, mastered to full scale: the render's peak is scaled to 0 dBFS, so the
+    /// file is a loud master rather than a turned-down stream. The WAV size field is 32-bit, so a
+    /// longer buffer is refused rather than cut short. An existing path is refused rather than overwritten.
     /// </summary>
     public static class WavFile
     {
@@ -28,7 +29,29 @@ namespace Mondocanto
             if (frames > MaxFrames)
                 throw new IOException("WAV cannot hold that many samples: its size field is 32-bit.");
             long bytes = frames * 2L;
+            // Master the render to full scale. Mondocanto writes a master audio file, not a
+            // turned-down stream: buffer the performance, find its peak, and scale so that peak
+            // reaches 0 dBFS. A streaming service may turn a master down for delivery; that is its
+            // business, not the file's. The gain is a pure function of the render, so it stays
+            // deterministic. Silence (peak 0) is left as silence.
+            var all = new float[(int)frames];
             var buffer = new float[4096];
+            long filled = 0;
+            while (filled < frames)
+            {
+                int count = frames - filled >= buffer.Length ? buffer.Length : (int)(frames - filled);
+                float[] chunk = count == buffer.Length ? buffer : new float[count];
+                conductor.Mix(chunk, 1, 1f);
+                Array.Copy(chunk, 0, all, filled, count);
+                filled += count;
+            }
+            float peak = 0f;
+            for (int i = 0; i < all.Length; i++)
+            {
+                float a = Math.Abs(all[i]);
+                if (a > peak) peak = a;
+            }
+            float gain = peak > 0f ? 1f / peak : 1f;
             var pcm = new byte[buffer.Length * 2];
             FileStream? stream = null;
             bool opened = false;
@@ -38,17 +61,14 @@ namespace Mondocanto
                 opened = true;
                 WriteHeader(stream, sampleRate, (uint)bytes);
                 long left = frames;
+                long at = 0;
                 while (left > 0)
                 {
-                    int count = left > buffer.Length ? buffer.Length : (int)left;
-                    float[] chunk = count == buffer.Length ? buffer : new float[count];
-                    conductor.Mix(chunk, 1, 1f);
-                    if (chunk != buffer)
-                        for (int i = 0; i < count; i++) buffer[i] = chunk[i];
+                    int count = left >= buffer.Length ? buffer.Length : (int)left;
                     int used = 0;
                     for (int i = 0; i < count; i++)
                     {
-                        float sample = buffer[i];
+                        float sample = all[at + i] * gain;
                         if (sample > 1f) sample = 1f;
                         if (sample < -1f) sample = -1f;
                         int value = (int)Math.Round(sample * 32767.0);
@@ -58,6 +78,7 @@ namespace Mondocanto
                         pcm[used++] = (byte)((value >> 8) & 0xFF);
                     }
                     stream.Write(pcm, 0, count * 2);
+                    at += count;
                     left -= count;
                 }
                 stream.Flush();

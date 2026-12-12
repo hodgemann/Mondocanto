@@ -1,4 +1,4 @@
-# Mondocanto 0.23.0
+# Mondocanto 0.23.1
 
 One performer for a written score.
 
@@ -31,6 +31,11 @@ dotnet run --project src/Mondocanto.Cli -- render --out strings.wav --piece stri
 
 The default file is one pass of Lantern Prelude at level 3, every voice, and expression 40.
 `--seconds` continues into Lantern Cadence and then loops the two pieces.
+
+Every WAV is a **master, not a stream**: the render's peak is scaled to 0 dBFS (full scale), so
+the file is loud like a mastered source. A streaming service may turn a master down for delivery;
+that is its business, not the file's. The mastering gain is a pure function of the render, so it
+stays deterministic, and it applies to every sound (house, rich and sampled) alike.
 
 Level 0 is piano. Level 1 adds strings, level 2 adds horn, and level 3 adds bells.
 
