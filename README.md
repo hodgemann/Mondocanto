@@ -1,4 +1,4 @@
-# Mondocanto 0.21.2
+# Mondocanto 0.21.3
 
 One performer for a written score.
 
@@ -466,7 +466,10 @@ as written. With the Bowing gesture, at expression 100 and level 0:
   first), and a note that already sounded never moves. A delay that would push a note past the end
   of 64-bit time reports `conductor.time`. An entrance the bow still held pending has not breathed
   yet, so clamping it to the bar still opens the lift. A return to an outer phrase after an inner one
-  is no new entrance: the voice already breathed it, even across successive joins.
+  is no new entrance: the voice already breathed it, even across successive joins. A voice entering
+  the phrase partway through at the join — its first written note before the bar, dropped because the
+  voice was not playing there — still speaks with the bow bite or breath bloom on the entrance the
+  join leaves, written and inferred phrases alike.
 
 The bow change scales with expression and the intensity response, like the other gestures, from
 nothing at expression 0. A bow change whose written time may fit within the rounding of a tempo

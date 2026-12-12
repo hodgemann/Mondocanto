@@ -948,6 +948,18 @@ namespace Mondocanto
                         HashSet<int>? seen;
                         if (!started.TryGetValue(voice, out seen)) { seen = new HashSet<int>(); started[voice] = seen; }
                         seen.Add(winner);
+                        // The fresh reading puts the swell on the voice's first onset inside the
+                        // phrase, but the join can drop that onset (a voice entering at the bar whose
+                        // first written note precedes it was never in the old reading). Give the
+                        // entrance its bow bite / breath bloom here, on the attacks the join left.
+                        for (int a = i; a < end; a++)
+                        {
+                            int at = order[a];
+                            if (kept[at].Voice != voice) continue;
+                            ScheduledNote breathe = kept[at];
+                            breathe.BreathPerMille = amount;
+                            kept[at] = breathe;
+                        }
                         Timbre timbre = Timbre.Strings;
                         for (int a = i; a < end; a++)
                             if (kept[order[a]].Voice == voice) { timbre = kept[order[a]].Timbre; break; }
